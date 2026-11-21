@@ -3,6 +3,9 @@ import cv2
 import csv
 import os
 
+#command tutorial: at each image, choose a label: 
+# [A]: left, [W]: straight ahead, [D]: right, [space]: skip, [Q]: leave
+
 # --- CONFIGURATION ---
 VIDEO_PATH = "video_iphone.mp4"   # name of the video
 OUTPUT_DIR = "test_set_images"    # files to register test samples
