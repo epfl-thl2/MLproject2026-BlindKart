@@ -1,0 +1,9 @@
+inputs==0.1
+mss==3.2.0
+matplotlib
+numpy
+scikit-image
+termcolor
+h5py
+tensorflow
+Pillow
