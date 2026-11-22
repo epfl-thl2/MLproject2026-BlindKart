@@ -1,5 +1,18 @@
-To run the emultator : .\mupen64plus-ui-console.exe --input mupen64plus-input-sdl.dll <ROM_NAME>
 
+
+
+
+Dataset
+------------------
+------------------
+To download: https://drive.google.com/drive/folders/1W_UUJlnnwffTVOvNsLskIMMJ3nXLslWj?usp=drive_link
+
+Training set generation
+-----------------------
+We create our training set from gameplay footage and input registration with the script record.py found on the git of TensorKart.
+1) launch the emulator : .\mupen64plus-ui-console.exe --input mupen64plus-input-sdl.dll <ROM_NAME>
+2) launch the recorder: python .\TensorKart\record.py
+3) record the gameplay 
 
 Test set generation
 --------------------
