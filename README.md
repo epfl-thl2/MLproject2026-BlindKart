@@ -1,9 +1,14 @@
 
 
 
+Dependencies
+------------------
+to install/update the requirements (might take some time)
+```bash
+pip install -r requirements.txt
+```
 
 Dataset
-------------------
 ------------------
 To download: https://drive.google.com/drive/folders/1W_UUJlnnwffTVOvNsLskIMMJ3nXLslWj?usp=drive_link
 
