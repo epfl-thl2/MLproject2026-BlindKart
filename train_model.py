@@ -17,8 +17,20 @@ OUT_SHAPE = 5
 INPUT_SHAPE = (Sample.IMG_H, Sample.IMG_W, Sample.IMG_D)
 
 
-def customized_loss(y_true, y_pred, loss="euclidean"):
-    """Computes Euclidean distance or MSE + L2 output penalty across the last axis."""
+def customized_loss(y_true, y_pred, loss="euclidean", threshold = 0.2, distribution = (0.22, 0.56, 0.22)):
+    """Computes Euclidean distance or MSE + L2 output penalty across the last axis.
+        y_true: ...
+        y_pred: ...
+        loss: ...
+        threshold: value of steering to separte class 
+        distribution: distribution of class (left, straight, right)
+    """
+
+    #computation of weight for each class
+    weight_class = (1 / distribution)
+    weight_class = weight_class / weight_class.sum() * 3.0 #normalisation
+
+    #choice of the loss function 
     if loss == "L2":
         l2_norm_cost = 0.001
         mse = torch.mean((y_pred - y_true) ** 2, dim=-1)
@@ -31,7 +43,15 @@ def customized_loss(y_true, y_pred, loss="euclidean"):
     else:
         raise ValueError(f"Unsupported loss type: {loss}")
 
-    return torch.mean(val)
+
+    steer = y_true
+    w_left, w_straight, w_right = weight_class
+    sample_weights = torch.full_like(val, w_straight) # create array full of  w_straight value
+    sample_weights = torch.where(steer < -threshold, w_left, sample_weights) #replace the left steer with left weight
+    sample_weights = torch.where(steer > threshold, w_right, sample_weights) #same with right 
+    
+
+    return torch.mean(val * sample_weights) # multiply each value with its weights
 
 
 # NVIDIA's model for end-to-end driving

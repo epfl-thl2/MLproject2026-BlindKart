@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 
 
 samples_dir = Path("TensorKart/samples")
-threashold = 0.1
+threashold = 0.2 #according to deadzone  or 0.2 according to graph
 
 total_left = 0
 total_right = 0
@@ -25,9 +25,12 @@ for csv_path in samples_dir.glob("*/data.csv"):
     total_left += g
     total_right += d
     total_straight += t
-    
+
+total =   total_straight + total_left + total_right
 print("-" * 50)
 print(f"TOTAL           -> Left: {total_left} | Straight: {total_straight} | Right: {total_right}")
+print(f"TOTAL in %      -> Left: {round(total_left/total,2)} | Straight: {round(total_straight/total,2)} | Right: {round(total_right/total,2)}")
+print(f"TOTAL of TOTAL  -> {total}")
 
 datas = []
 race_name = []
