@@ -5,7 +5,6 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
-from utils import Sample
 
 class Sample:
     IMG_W = 200
@@ -158,11 +157,11 @@ if __name__ == "__main__":
             batch_x = batch_x.to(device)
             batch_y = batch_y.to(device)
 
-            optimizer.zero_grad()
+            optimizer.zero_grad()   # reset gradient of all model params
             preds = model(batch_x)
-            loss = customized_loss(batch_y, preds, loss="euclidean")
-            loss.backward()
-            optimizer.step()
+            loss = customized_loss(batch_y, preds, loss="euclidean")    # compute loss
+            loss.backward()     # compute gradient of loss
+            optimizer.step()    # do gradient descent with the gradient
 
             train_loss += loss.item() * len(batch_x)
 
