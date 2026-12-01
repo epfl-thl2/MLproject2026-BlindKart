@@ -26,7 +26,8 @@ def customized_loss(y_true, y_pred, loss="euclidean", threshold = 0.2, distribut
     """
 
     #computation of weight for each class
-    weight_class = (1 / distribution)
+    dist = torch.tensor(distribution, dtype=y_pred.dtype, device=y_pred.device)
+    weight_class = (1 / dist)
     weight_class = weight_class / weight_class.sum() * 3.0 #normalisation
 
     #choice of the loss function 
