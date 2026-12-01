@@ -1,10 +1,12 @@
 #!/usr/bin/env python
 
+import argparse
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
+from augmentation import AugmentedTensorDataset, get_train_transforms
 
 class Sample:
     IMG_W = 200
@@ -14,6 +16,31 @@ class Sample:
 # Global variables
 OUT_SHAPE = 5
 INPUT_SHAPE = (Sample.IMG_H, Sample.IMG_W, Sample.IMG_D)
+
+
+def parse_args():
+    p = argparse.ArgumentParser(description="run the trained model saved in model_weights.pt")
+    p.add_argument(
+        "--batch_size", type = int, default= 32, help="batch size"  
+    )
+    p.add_argument(
+        "--epoch", type = int, default= 1, help = "number of epoch"   
+    )
+    p.add_argument(
+        "--dropout", type = float, defalut = 0.2, help= "dropout rate" 
+    )
+    p.add_argument("--da", type = int, nargs = 5, default=[0, 0, 0, 0, 0],
+                            help= "One-hot encoding of the applied filter in data augmenttation (da) \n"\
+                            "no filter: [0,0,0,0,0]\n"\
+                            "gaussian: [1,0,0,0,0]\n"\
+                            "glare: [0,1,0,0,0]\n"\
+                            "distortion: [0,0,1,0,0]\n"\
+                            "color: [0,0,0,1,0]\n"\
+                            "motion: [0,0,0,0,1]\n")
+    
+    return p.parse_args() 
+
+
 
 
 def customized_loss(y_true, y_pred, loss="euclidean", threshold = 0.2, distribution = (0.22, 0.56, 0.22)):
@@ -108,6 +135,7 @@ def create_model(keep_prob=0.8):
     return PilotNet(keep_prob=keep_prob, out_shape=OUT_SHAPE)
 
 if __name__ == "__main__":
+    args = parse_args()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     # Load training data
@@ -127,6 +155,11 @@ if __name__ == "__main__":
 
     x_tr, y_tr = x_train[:split_idx], y_train[:split_idx]
     x_val, y_val = x_train[split_idx:], y_train[split_idx:]
+
+    train_transform = get_train_transforms(mode = args.da)
+
+
+
 
     epochs = 100
     batch_size = 50
