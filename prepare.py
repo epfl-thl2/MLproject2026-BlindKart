@@ -27,7 +27,7 @@ each frame are preserved for splitting and for later work.
 Examples:
     python prepare.py                                  # all subfolders of ./samples
     python prepare.py --y-mask 1 0 0 0 0               # steering only (default)
-    python prepare.py --size 200x150 --output-dir data_200x150
+    python prepare.py --size 200x66 --output-dir data_200x66
     python prepare.py samples/luigi_raceway samples/mario_raceway
 """
 
@@ -48,7 +48,7 @@ Y_NAMES = ["joystick_x", "joystick_y", "button_a", "button_b", "button_rb"]
 # ---------------------------------------------------------------------------
 
 def parse_size(text):
-    """'200x66' -> (200, 66) as (width, height)."""
+    """'128x128' -> (128, 128) as (width, height)."""
     try:
         w, h = text.lower().split("x")
         w, h = int(w), int(h)
@@ -70,8 +70,8 @@ def parse_args():
     p.add_argument("--root", default=".",
                    help="Project root the image paths in data.csv are relative to (default: .)")
     p.add_argument("--output-dir", default="data", help="Where to save the .npy files (default: data)")
-    p.add_argument("--size", type=parse_size, default=(200, 66),
-                   help="Output image size WIDTHxHEIGHT (default: 200x66)")
+    p.add_argument("--size", type=parse_size, default=(128, 128),
+                   help="Output image size WIDTHxHEIGHT (default: 128x128, what the model expects)")
     p.add_argument("--y-mask", type=int, nargs=5, default=[1, 0, 0, 0, 0],
                    metavar=("X", "Y", "A", "B", "RB"),
                    help="Which of the 5 y columns to keep, 1 = keep, 0 = drop "
