@@ -106,15 +106,15 @@ def get_train_transforms(mode=[]):
 
     if mode[0]: 
         transforms += [
-            AddGaussianNoise(noise_level=0.04, p=0.5),
+            AddGaussianNoise(noise_level=0.04, p=1),
         ]
     if mode[1]: 
         transforms += [
-            AddScreenGlare(p=0.5, max_intensity=0.7),
+            AddScreenGlare(p=1, max_intensity=0.7),
         ]
     if mode[2]:
         transforms += [
-            v2.RandomPerspective(distortion_scale=0.25, p=0.7, fill=0),
+            v2.RandomPerspective(distortion_scale=0.25, p=1, fill=0),
         ]
     if mode[3]:
         transforms += [
@@ -124,9 +124,11 @@ def get_train_transforms(mode=[]):
         ]
     if mode[4]:
         transforms += [
-            AddMotionBlur(kernel_size=5, p=0.4)
+            AddMotionBlur(kernel_size=5, p=1)
         ]
 
+    if not transforms:
+        return v2.Identity()
     return v2.Compose(transforms)
 
 
@@ -148,3 +150,46 @@ class AugmentedTensorDataset(Dataset):
             img = self.transform(img)
 
         return img, label
+
+
+if __name__ == "__main__":
+    import matplotlib.pyplot as plt
+    import numpy as np
+    from PIL import Image
+
+    # --- Option A : Charger une image .png / .jpg ---
+    img_path = "samples/desert1/img_56.png"  # <-- Remplace par le chemin d'une de tes images
+    img_pil = Image.open(img_path).convert("RGB").resize((200, 66), Image.Resampling.BOX)
+    # Conversion en tenseur PyTorch [C, H, W] normalisé entre 0.0 et 1.0
+    img_tensor = torch.from_numpy(np.asarray(img_pil, dtype=np.float32) / 255.0).permute(2, 0, 1)
+
+    # --- Option B : Charger directement la 1ère image de data/X.npy ---
+    # x = np.load("data/X.npy")[0]  # shape (H, W, 3) en uint8
+    # img_tensor = torch.from_numpy(x.astype(np.float32) / 255.0).permute(2, 0, 1)
+
+    # Configurations à tester visuellement
+    tests = [
+        ("Originale",  [0, 0, 0, 0, 0]),
+        ("Gaussian",   [1, 0, 0, 0, 0]),
+        ("Glare",      [0, 1, 0, 0, 0]),
+        ("Distortion", [0, 0, 1, 0, 0]),
+        ("Color",      [0, 0, 0, 1, 0]),
+        ("Motion",     [0, 0, 0, 0, 1]),
+        ("Tous (x1)",  [1, 1, 1, 1, 1]),
+        ("Tous (x2)",  [1, 1, 1, 1, 1]),
+    ]
+
+    fig, axes = plt.subplots(2, 4, figsize=(16, 5))
+
+    for ax, (title, mode) in zip(axes.flat, tests):
+        transform = get_train_transforms(mode)
+        out = transform(img_tensor)
+
+        # Matplotlib attend [H, W, C] en NumPy entre 0 et 1
+        img_vis = out.permute(1, 2, 0).clamp(0, 1).numpy()
+        ax.imshow(img_vis)
+        ax.set_title(title)
+        ax.axis("off")
+
+    plt.tight_layout()
+    plt.show()
