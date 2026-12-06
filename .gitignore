@@ -15,4 +15,5 @@ ENV/
 # Datasets, raw recordings & generated .npy arrays
 data/
 samples/
+test_samples/
 *.npy
