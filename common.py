@@ -252,7 +252,23 @@ class MobileNetV3Steering(nn.Module):
             nn.Linear(128, out_shape),
         )
 
+        # Registered as buffers so .to(device) moves them automatically without
+        # treating them as trainable parameters.
+        self.register_buffer(
+            "imagenet_mean",    # the mean of the pixel values over the image for each channel
+            torch.tensor([0.485, 0.456, 0.406], dtype=torch.float32).view(1, 3, 1, 1),
+        )
+        self.register_buffer(
+            "imagenet_std",     # the std of the pixel values over the image for each channel
+            torch.tensor([0.229, 0.224, 0.225], dtype=torch.float32).view(1, 3, 1, 1),
+        )
+
     def forward(self, x):
+        # Expects x already scaled to float in [0, 1] (from AugmentedTensorDataset when training
+        if self.pretrained:
+            mean = self.imagenet_mean.to(dtype=x.dtype)
+            std = self.imagenet_std.to(dtype=x.dtype)
+            x = (x - mean) / std
         x = self.backbone(x)
         return F.softsign(x)
 

@@ -60,13 +60,15 @@ def run_name(cfg):
     return f"{arch}_bs{cfg['batch_size']}_do{cfg['dropout']:g}_lr{cfg['lr']:g}_da{da}_s{cfg['seed']}"
 
 
+# **** In this function normalization is done before evaluating model, it should be used on unnormalized data only!!!  *******
+# **** this function is not used in the training however, and shouldnt be!
 @torch.no_grad()
 def mean_loss(model, x, y, idx, cfg, dist, device, batch_size=256):
     model.eval()
     total = 0.0
     for i in range(0, len(idx), batch_size):
         b = idx[i:i + batch_size]
-        preds = model(to_model_input(x[b], device))
+        preds = model(to_model_input(x[b], device)) # to model inputs handles the normalization to [0,1]
         loss = customized_loss(y[b].to(device), preds, cfg["loss"], cfg["threshold"], dist)
         total += loss.item() * len(b)
     return total / len(idx)
