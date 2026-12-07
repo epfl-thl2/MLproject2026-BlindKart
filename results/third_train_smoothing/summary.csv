@@ -1,0 +1,4 @@
+model,batch_size,dropout,lr,da,train_mae,train_acc,train_bal_acc,train_f1,train_opposite,val_mae,val_acc,val_bal_acc,val_f1,val_opposite,test_acc,test_bal_acc,test_f1,test_opposite
+fullaug_smooth1,64,0.1,0.001,11111,0.2801,0.706,0.6968,0.6901,0.0067,0.3157,0.656,0.6184,0.6256,0.0074,0.4519,0.4416,0.4286,0.1282
+fullaug_smooth3,64,0.1,0.001,11111,0.2567,0.6977,0.6928,0.6961,0.0083,0.2891,0.6449,0.5991,0.6229,0.0095,0.5076,0.4656,0.4635,0.1137
+noaug_smooth3,64,0.1,0.001,00000,0.2059,0.748,0.7566,0.7517,0.0078,0.2811,0.6328,0.6079,0.622,0.0153,0.4626,0.4013,0.3908,0.1168

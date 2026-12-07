@@ -10,7 +10,7 @@ env/
 ENV/
 
 # Model checkpoints & weights (large binary files)
-*.pt
+# *.pt
 
 # Datasets, raw recordings & generated .npy arrays
 data/

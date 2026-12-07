@@ -34,7 +34,7 @@ from torch.utils.data import DataLoader
 from augmentation import AugmentedTensorDataset, get_train_transforms
 from common import (Sample, class_distribution, create_model, customized_loss,
                     get_device, load_train_data, save_checkpoint, set_seed,
-                    split_train_val, to_model_input)
+                    split_train_val, to_model_input, smooth_labels)
 
 DEFAULTS = {
     "batch_size": 32,
@@ -49,6 +49,7 @@ DEFAULTS = {
     "seed": 0,
     "da": [0, 0, 0, 0, 0],  # augmentation flags: gaussian, glare, distortion, color, motion
     "num_workers": 0,      # processes preparing batches in parallel (0 = main process)
+    "smooth_window": 1,    # frames in the label moving average (1 = no smoothing)
 }
 
 
@@ -179,6 +180,8 @@ def parse_args():
     p.add_argument("--data-dir", default="data")
     p.add_argument("--models-dir", default="models")
     p.add_argument("--name", default=None, help="folder name in --models-dir (default: from the params)")
+    p.add_argument("--smooth-window", type=int, default=DEFAULTS["smooth_window"],
+                   help="moving average of the steering over N frames (odd number, 1 = off)")
     return p.parse_args()
 
 
@@ -187,11 +190,13 @@ if __name__ == "__main__":
     cfg = dict(DEFAULTS, batch_size=args.batch_size, dropout=args.dropout, lr=args.lr,
                max_epochs=args.max_epochs, patience=args.patience, val_frac=args.val_frac,
                threshold=args.threshold, loss=args.loss, seed=args.seed,
-               da=args.da, num_workers=args.num_workers)
+               da=args.da, num_workers=args.num_workers, smooth_window=args.smooth_window)
 
     device = get_device()
     print("device:", device)
     x, y, track_ids = load_train_data(args.data_dir)
+    if cfg["smooth_window"] > 1:
+        y = torch.from_numpy(smooth_labels(y.numpy(), track_ids, cfg["smooth_window"]))
     train_idx, val_idx = split_train_val(track_ids, len(x), cfg["val_frac"])
     train_one(cfg, x, y, train_idx, val_idx, device,
               Path(args.models_dir) / (args.name or run_name(cfg)))

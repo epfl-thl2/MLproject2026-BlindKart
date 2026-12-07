@@ -164,6 +164,27 @@ def class_distribution(y, threshold=THRESHOLD):
     return counts / max(counts.sum(), 1)
 
 
+def smooth_labels(y, track_ids, window):
+    """Centered moving average of the steering (column 0), computed INSIDE each track.
+    y: numpy (N, 1). window: odd number of frames (1 = no smoothing).
+    Near the start/end of a track, the average uses only the frames that exist."""
+    if window <= 1:
+        return y
+    if track_ids is None:
+        track_ids = np.zeros(len(y), dtype=int)       # whole dataset = one track
+    y = y.copy()
+    half = window // 2
+    for t in np.unique(track_ids):
+        idx = np.flatnonzero(track_ids == t)          # frames of this track, in order
+        v = y[idx, 0].astype(np.float64)
+        c = np.concatenate([[0.0], np.cumsum(v)])     # c[k] = sum of the first k values
+        pos = np.arange(len(v))
+        lo = np.clip(pos - half, 0, len(v))           # window [lo, hi) around each frame
+        hi = np.clip(pos + half + 1, 0, len(v))
+        y[idx, 0] = (c[hi] - c[lo]) / (hi - lo)       # sum of the window / its size
+    return y
+
+
 # ---------------------------------------------------------------------------
 # Loss
 # ---------------------------------------------------------------------------

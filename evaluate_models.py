@@ -38,7 +38,7 @@ import numpy as np
 
 from common import (classification_metrics, format_confusion_matrix,
                     get_device, load_model, load_test_data, load_train_data, predict,
-                    regression_metrics, split_train_val, to_classes)
+                    regression_metrics, split_train_val, to_classes, smooth_labels)
 
 
 def parse_args():
@@ -126,8 +126,9 @@ def main():
                 splits[vf] = split_train_val(track_ids, len(y_tr), vf)
             tr_idx, va_idx = splits[vf]
             p_all = predict(model, x_tr, device, args.batch_size)   # once, then sliced
+            y_ref = smooth_labels(y_tr, track_ids, cfg.get("smooth_window", 1))
             for set_name, idx in (("train", tr_idx), ("val", va_idx)):
-                yt, yp = y_tr[idx], p_all[idx]
+                yt, yp = y_ref[idx], p_all[idx]
                 res["sets"][set_name] = {**regression_metrics(yt, yp),
                                          **classification_metrics(to_classes(yt, t), to_classes(yp, t))}
 
