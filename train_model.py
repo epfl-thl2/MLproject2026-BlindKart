@@ -37,6 +37,7 @@ from common import (Sample, class_distribution, create_model, customized_loss,
                     split_train_val, to_model_input, smooth_labels)
 
 DEFAULTS = {
+    "arch": "pilotnet",
     "batch_size": 32,
     "dropout": 0.2,
     "lr": 1e-3,
@@ -54,8 +55,9 @@ DEFAULTS = {
 
 
 def run_name(cfg):
+    arch = cfg.get("arch", DEFAULTS["arch"])
     da = "".join(str(v) for v in cfg["da"])
-    return f"bs{cfg['batch_size']}_do{cfg['dropout']:g}_lr{cfg['lr']:g}_da{da}_s{cfg['seed']}"
+    return f"{arch}_bs{cfg['batch_size']}_do{cfg['dropout']:g}_lr{cfg['lr']:g}_da{da}_s{cfg['seed']}"
 
 
 @torch.no_grad()
@@ -80,11 +82,14 @@ def train_one(cfg, x, y, train_idx, val_idx, device, out_dir):
     if len(val_idx) == 0:
         raise ValueError("Empty validation set: increase --val-frac")
     dist = [float(d) for d in class_distribution(y.numpy()[train_idx], cfg["threshold"])]
-    cfg = dict(cfg, class_distribution=dist, img_size_wh=[Sample.IMG_W, Sample.IMG_H],
-               normalization="uint8 / 255 -> [0, 1]", n_train=int(len(train_idx)),
-               n_val=int(len(val_idx)))
 
-    model = create_model(dropout=cfg["dropout"]).to(device)
+    arch = cfg.get("arch", DEFAULTS["arch"])
+    cfg = dict(cfg, arch=arch, class_distribution=dist, img_size_wh=[Sample.IMG_W, Sample.IMG_H],
+                normalization="uint8 / 255 -> [0, 1]", n_train=int(len(train_idx)),
+                n_val=int(len(val_idx)))
+
+
+    model = create_model(arch=cfg["arch"], dropout=cfg["dropout"]).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg["lr"])
 
     train_idx_t = torch.from_numpy(np.asarray(train_idx, dtype=np.int64))
@@ -106,7 +111,7 @@ def train_one(cfg, x, y, train_idx, val_idx, device, out_dir):
 
     best_val, best_epoch, bad_epochs, history = float("inf"), 0, 0, []
     t0 = time.time()
-    print(f"\n=== {out_dir.name}: {len(train_idx)} train / {len(val_idx)} val frames, "
+    print(f"\n=== {out_dir.name}: arch={cfg['arch']}, {len(train_idx)} train / {len(val_idx)} val frames, "
           f"class shares L/S/R = {dist[0]:.2f}/{dist[1]:.2f}/{dist[2]:.2f}, "
           f"augmentation {cfg['da']}")
 
@@ -160,7 +165,9 @@ def train_one(cfg, x, y, train_idx, val_idx, device, out_dir):
 
 
 def parse_args():
-    p = argparse.ArgumentParser(description="Train one PilotNet model.")
+    p = argparse.ArgumentParser(description="Train one steering model.")
+    p.add_argument("--arch", type=str, default=DEFAULTS["arch"],
+                    help="Model architecture (e.g. pilotnet, mobilenet_v3_small)")
     p.add_argument("--batch-size", type=int, default=DEFAULTS["batch_size"])
     p.add_argument("--dropout", type=float, default=DEFAULTS["dropout"])
     p.add_argument("--lr", type=float, default=DEFAULTS["lr"], help="Adam learning rate")
@@ -187,7 +194,7 @@ def parse_args():
 
 if __name__ == "__main__":
     args = parse_args()
-    cfg = dict(DEFAULTS, batch_size=args.batch_size, dropout=args.dropout, lr=args.lr,
+    cfg = dict(DEFAULTS, arch=args.arch, batch_size=args.batch_size, dropout=args.dropout, lr=args.lr,
                max_epochs=args.max_epochs, patience=args.patience, val_frac=args.val_frac,
                threshold=args.threshold, loss=args.loss, seed=args.seed,
                da=args.da, num_workers=args.num_workers, smooth_window=args.smooth_window)

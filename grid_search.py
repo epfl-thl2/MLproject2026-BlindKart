@@ -9,7 +9,8 @@ all finished runs, best validation loss first.
 
 Examples:
     python grid_search.py                                     # 4 x 5 = 20 runs
-    python grid_search.py --batch-sizes 32 64 --dropouts 0 0.1 0.2 --lrs 1e-3 3e-4
+    python grid_search.py --arch mobilenet_v3_small --batch-sizes 32 64 --dropouts 0 0.1 0.2 --lrs 1e-3 3e-4
+    python grid_search.py --archs pilotnet mobilenet_v3_small --batch-sizes 64 --dropouts 0.1 --seeds 0 1
     python grid_search.py --seeds 0 1 2 --batch-sizes 64 --dropouts 0.1   # check the noise
 
     # augmentation study: best settings, no filter / each filter alone / all, 2 seeds
@@ -37,6 +38,15 @@ def parse_da(text):
 
 def parse_args():
     p = argparse.ArgumentParser(description="Grid search over batch size / dropout / lr.")
+    p.add_argument(
+        "--arch",
+        "--archs",
+        dest="archs",
+        type=str,
+        nargs="+",
+        default=[DEFAULTS["arch"]],
+        help="Model architecture(s) to train, e.g. pilotnet mobilenet_v3_small",
+    )
     p.add_argument("--batch-sizes", type=int, nargs="+", default=[16, 32, 64, 128])
     p.add_argument("--dropouts", type=float, nargs="+", default=[0.0, 0.05, 0.1, 0.15, 0.2])
     p.add_argument("--lrs", type=float, nargs="+", default=[DEFAULTS["lr"]])
@@ -71,7 +81,7 @@ def write_summary(models_dir):
         s = json.loads(h.read_text(encoding="utf-8"))
         c = s["config"]
         rows.append({
-            "name": s["name"], "batch_size": c["batch_size"], "dropout": c["dropout"],
+            "name": s["name"], "arch": c.get("arch", "pilotnet"), "batch_size": c["batch_size"], "dropout": c["dropout"],
             "lr": c["lr"], "da": "".join(str(v) for v in c.get("da", [0] * 5)),
             "seed": c["seed"], "best_epoch": s["best_epoch"],
             "epochs_run": s["epochs_run"], "best_val_loss": round(s["best_val_loss"], 5),
@@ -99,11 +109,13 @@ def main():
     train_idx, val_idx = split_train_val(track_ids, len(x), args.val_frac)
     print(f"{len(x)} frames: {len(train_idx)} train, {len(val_idx)} val")
 
-    grid = list(itertools.product(args.batch_sizes, args.dropouts, args.lrs, args.da, args.seeds))
+    grid = list(
+        itertools.product(args.archs, args.batch_sizes, args.dropouts, args.lrs, args.da, args.seeds)
+    )
     print(f"{len(grid)} runs in the grid")
 
-    for k, (bs, do, lr, da, seed) in enumerate(grid, start=1):
-        cfg = dict(DEFAULTS, batch_size=bs, dropout=do, lr=lr, da=da, seed=seed,
+    for k, (arch, bs, do, lr, da, seed) in enumerate(grid, start=1):
+        cfg = dict(DEFAULTS, arch=arch, batch_size=bs, dropout=do, lr=lr, da=da, seed=seed,
                    num_workers=args.num_workers,
                    max_epochs=args.max_epochs, patience=args.patience,
                    val_frac=args.val_frac, threshold=args.threshold, loss=args.loss)
@@ -117,9 +129,9 @@ def main():
 
     rows = write_summary(models_dir)
     print(f"\nAll runs (best val loss first), saved to {models_dir / 'grid_summary.csv'}:")
-    print(f"{'name':<36} {'best_epoch':>10} {'val_loss':>9} {'time_s':>8}")
+    print(f"{'name':<36} {'arch':<18} {'best_epoch':>10} {'val_loss':>9} {'time_s':>8}")
     for r in rows:
-        print(f"{r['name']:<36} {r['best_epoch']:>10} {r['best_val_loss']:>9.4f} {r['train_seconds']:>8}")
+        print(f"{r['name']:<36} {r['arch']:<18} {r['best_epoch']:>10} {r['best_val_loss']:>9.4f} {r['train_seconds']:>8}")
 
 
 if __name__ == "__main__":
