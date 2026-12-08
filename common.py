@@ -228,6 +228,100 @@ def customized_loss(y_true, y_pred, loss="euclidean", threshold=THRESHOLD,
 # ---------------------------------------------------------------------------
 # Models
 # ---------------------------------------------------------------------------
+# MobileNetV3 + GRU
+class MobileNetV3GRUSteering(nn.Module):
+    """Temporal steering model combining MobileNetV3-Small with a GRU.
+
+    Sequence input:  x of shape (N, T, 3, H, W), RGB float in [0, 1].
+    Single-step inp: x of shape (N, 3, H, W) with optional `hidden` of shape (num_layers, N, hidden_size).
+    Output:          preds of shape (N, out_shape) in (-1, 1), plus `hidden` if `return_hidden=True`.
+    """
+
+    def __init__(
+        self,
+        dropout=0.2,
+        out_shape=OUT_SHAPE,
+        hidden_size=128,
+        num_layers=1,
+        pretrained=True
+    ):
+        super().__init__()
+        self.pretrained = pretrained
+        self.hidden_size = hidden_size
+        self.num_layers = num_layers
+
+        weights = MobileNet_V3_Small_Weights.DEFAULT if pretrained else None
+        backbone = mobilenet_v3_small(weights=weights)
+
+        in_features = backbone.classifier[0].in_features
+        self.features = backbone.features
+        self.avgpool = backbone.avgpool
+
+        self.frame_proj = nn.Sequential(
+            nn.Flatten(),
+            nn.Linear(in_features, 128),
+            nn.Hardswish(inplace=True),
+            nn.Dropout(p=dropout),
+        )
+
+        self.gru = nn.GRU(
+            input_size=128,
+            hidden_size=hidden_size,
+            num_layers=num_layers,
+            batch_first=True,
+            dropout=dropout if num_layers > 1 else 0.0,
+        )
+
+        self.head = nn.Sequential(
+            nn.Dropout(p=dropout),
+            nn.Linear(hidden_size, out_shape),
+        )
+
+        self.register_buffer(
+            "imagenet_mean",
+            torch.tensor([0.485, 0.456, 0.406], dtype=torch.float32).view(1, 3, 1, 1),
+        )
+        self.register_buffer(
+            "imagenet_std",
+            torch.tensor([0.229, 0.224, 0.225], dtype=torch.float32).view(1, 3, 1, 1),
+        )
+
+    def _normalize(self, x):
+        if self.pretrained:
+            mean = self.imagenet_mean.to(dtype=x.dtype)
+            std = self.imagenet_std.to(dtype=x.dtype)
+            return (x - mean) / std
+        return x
+
+    def _encode_frames(self, x_seq):
+        # x_seq: (N, T, C, H, W) -> (N * T, C, H, W)
+        n, t, c, h, w = x_seq.shape
+        flat = self._normalize(x_seq.reshape(n * t, c, h, w))
+        feat = self.avgpool(self.features(flat))
+        proj = self.frame_proj(feat)
+        return proj.reshape(n, t, -1)
+
+    def forward(
+        self,
+        x,
+        hidden: torch.Tensor | None = None,
+        return_hidden= False,
+    ):
+        # Support both (N, T, C, H, W) sequences and single (N, C, H, W) frames
+        if x.ndim == 4:
+            x = x.unsqueeze(1)
+        elif x.ndim != 5:
+            raise ValueError(f"Expected 4D or 5D tensor, got shape {tuple(x.shape)}")
+
+        seq_feats = self._encode_frames(x)               # (N, T, 128)
+        gru_out, next_hidden = self.gru(seq_feats, hidden) # gru_out: (N, T, hidden_size)
+        last_step = gru_out[:, -1, :]                    # prediction for the latest frame
+        out = F.softsign(self.head(last_step))
+
+        if return_hidden:
+            return out, next_hidden
+        return out
+
 
 # MobileNetV3
 class MobileNetV3Steering(nn.Module):
@@ -326,12 +420,21 @@ class PilotNet(nn.Module):
 #def create_model(dropout=0.2):
 #    return PilotNet(dropout=dropout, out_shape=OUT_SHAPE)
 
-def create_model(arch="pilotnet", dropout=0.2, out_shape=OUT_SHAPE, pretrained=True):
+def create_model(arch="pilotnet", dropout=0.2, out_shape=OUT_SHAPE, pretrained=True, gru_hidden_size=128, gru_num_layers=1):
     arch = arch.lower()
     if arch == "pilotnet":
         return PilotNet(dropout=dropout, out_shape=out_shape)
     if arch in ("mobilenet", "mobilenet_v3_small"):
         return MobileNetV3Steering(dropout=dropout, out_shape=out_shape, pretrained=pretrained)
+    if arch in ("mobilenet_gru", "mobilenet_v3_small_gru"):
+        return MobileNetV3GRUSteering(
+            dropout=dropout,
+            out_shape=out_shape,
+            hidden_size=gru_hidden_size,
+            num_layers=gru_num_layers,
+            pretrained=pretrained,
+        )
+
     raise ValueError(f"Unsupported model architecture: {arch}")
 
 

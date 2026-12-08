@@ -164,3 +164,31 @@ class AugmentedTensorDataset(Dataset):
             img = img.clamp(0.0, 1.0)         # safety: stay in [0, 1]
 
         return img, label
+
+class SequenceAugmentedDataset(Dataset):
+    """Returns (seq_x, target_y) where seq_x has shape (T, C, H, W) in [0, 1]."""
+
+    def __init__(self, x, y, end_indices, seq_len, transform=None):
+        self.x = x
+        self.y = y
+        self.end_indices = torch.as_tensor(end_indices, dtype=torch.long)
+        self.seq_len = seq_len
+        self.transform = transform
+
+    def __len__(self):
+        return len(self.end_indices)
+
+    def __getitem__(self, item):
+        end_idx = int(self.end_indices[item])
+        start_idx = end_idx - self.seq_len + 1
+        frames = []
+        for idx in range(start_idx, end_idx + 1):
+            img = normalize(self.x[idx])          # uint8 0..255 -> float [0, 1]
+            label = self.y[idx]
+            if self.transform is not None:
+                img = self.transform(img)
+                img = img.clamp(0.0, 1.0)         # safety: stay in [0, 1]
+
+            frames.append(img)
+        seq_x = torch.stack(frames, dim=0)   # (T, C, H, W)
+        return seq_x, self.y[end_idx]

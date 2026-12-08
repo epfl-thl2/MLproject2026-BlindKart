@@ -38,6 +38,7 @@ from common import (Sample, class_distribution, create_model, customized_loss,
 
 DEFAULTS = {
     "arch": "pilotnet",
+    "seq_len": 8,          # number of consecutive frames for MobileNet+GRU
     "batch_size": 32,
     "dropout": 0.2,
     "lr": 1e-3,
@@ -54,10 +55,13 @@ DEFAULTS = {
 }
 
 
+
+GRU_ARCHS = {"mobilenet_gru", "mobilenet_v3_small_gru"}
 def run_name(cfg):
     arch = cfg.get("arch", DEFAULTS["arch"])
     da = "".join(str(v) for v in cfg["da"])
-    return f"{arch}_bs{cfg['batch_size']}_do{cfg['dropout']:g}_lr{cfg['lr']:g}_da{da}_s{cfg['seed']}"
+    seq_tag = f"_seq{cfg.get('seq_len', DEFAULTS['seq_len'])}" if arch.lower() in GRU_ARCHS else ""
+    return f"{arch}{seq_tag}_bs{cfg['batch_size']}_do{cfg['dropout']:g}_lr{cfg['lr']:g}_da{da}_s{cfg['seed']}"
 
 
 # **** In this function normalization is done before evaluating model, it should be used on unnormalized data only!!!  *******
@@ -168,6 +172,8 @@ def train_one(cfg, x, y, train_idx, val_idx, device, out_dir):
 
 def parse_args():
     p = argparse.ArgumentParser(description="Train one steering model.")
+    p.add_argument("--seq-len", type=int, default=DEFAULTS["seq_len"],
+                   help="number of consecutive frames per sequence for MobileNet+GRU")
     p.add_argument("--arch", type=str, default=DEFAULTS["arch"],
                     help="Model architecture (e.g. pilotnet, mobilenet_v3_small)")
     p.add_argument("--batch-size", type=int, default=DEFAULTS["batch_size"])
@@ -194,9 +200,156 @@ def parse_args():
     return p.parse_args()
 
 
+def build_sequence_windows(indices, track_ids, seq_len):
+    """Return valid end-indices `t` where `[t - seq_len + 1 .. t]` are all in `indices`
+    and belong to the same track.
+    """
+    idx_set = set(np.asarray(indices, dtype=np.int64).tolist())
+    track_ids_np = np.asarray(track_ids)
+    valid_ends = []
+
+    for t in sorted(idx_set):
+        start = t - seq_len + 1
+        if start < 0:
+            continue
+        window = range(start, t + 1)
+        if all(i in idx_set for i in window) and np.all(track_ids_np[start:t + 1] == track_ids_np[t]):
+            valid_ends.append(t)
+
+    return np.asarray(valid_ends, dtype=np.int64)
+
+
+
+@torch.no_grad()
+def mean_loss_gru(model, x, y, val_ends, seq_len, cfg, dist, device, batch_size=64):
+    model.eval()
+    total = 0.0
+    for i in range(0, len(val_ends), batch_size):
+        ends = val_ends[i:i + batch_size]
+        # Build (B, T, C, H, W) on device via to_model_input
+        seqs = []
+        for t in ends:
+            window_idx = torch.arange(t - seq_len + 1, t + 1)
+            seqs.append(to_model_input(x[window_idx], device))
+        batch_x = torch.stack(seqs, dim=0)   # (B, T, C, H, W)
+        batch_y = y[ends].to(device)
+
+        preds = model(batch_x)
+        loss = customized_loss(batch_y, preds, cfg["loss"], cfg["threshold"], dist)
+        total += loss.item() * len(ends)
+    return total / len(val_ends)
+
+
+def train_one_gru(cfg, x, y, train_idx, val_idx, track_ids, device, out_dir):
+    """Train one MobileNet+GRU model on contiguous frame sequences of length `seq_len`."""
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    set_seed(cfg["seed"])
+
+    if len(val_idx) == 0:
+        raise ValueError("Empty validation set: increase --val-frac")
+
+    seq_len = int(cfg.get("seq_len", DEFAULTS["seq_len"]))
+    train_ends = build_sequence_windows(train_idx, track_ids, seq_len)
+    val_ends = build_sequence_windows(val_idx, track_ids, seq_len)
+    if len(train_ends) == 0 or len(val_ends) == 0:
+        raise ValueError(f"Not enough consecutive frames in a track for seq_len={seq_len}")
+
+    dist = [float(d) for d in class_distribution(y.numpy()[train_ends], cfg["threshold"])]
+
+    arch = cfg.get("arch", "mobilenet_gru")
+    cfg = dict(
+        cfg,
+        arch=arch,
+        seq_len=seq_len,
+        class_distribution=dist,
+        img_size_wh=[Sample.IMG_W, Sample.IMG_H],
+        normalization="uint8 / 255 -> [0, 1] (+ ImageNet mean/std in model)",
+        n_train=int(len(train_ends)),
+        n_val=int(len(val_ends)),
+    )
+
+    model = create_model(arch=cfg["arch"], dropout=cfg["dropout"]).to(device)
+    optimizer = torch.optim.Adam(model.parameters(), lr=cfg["lr"])
+
+    transform = get_train_transforms(mode=cfg["da"])
+    train_dataset = SequenceAugmentedDataset(
+        x, y, end_indices=train_ends, seq_len=seq_len, transform=transform
+    )
+    workers = cfg["num_workers"]
+    train_loader = DataLoader(
+        train_dataset,
+        batch_size=cfg["batch_size"],
+        shuffle=True,                          # shuffles independent sequence windows
+        num_workers=workers,
+        pin_memory=(device.type == "cuda"),
+        persistent_workers=workers > 0,
+    )
+
+    best_val, best_epoch, bad_epochs, history = float("inf"), 0, 0, []
+    t0 = time.time()
+    print(
+        f"\n=== {out_dir.name}: arch={cfg['arch']} (seq_len={seq_len}), "
+        f"{len(train_ends)} train / {len(val_ends)} val sequences, "
+        f"class shares L/S/R = {dist[0]:.2f}/{dist[1]:.2f}/{dist[2]:.2f}, "
+        f"augmentation {cfg['da']}"
+    )
+
+    for epoch in range(1, cfg["max_epochs"] + 1):
+        model.train()
+        total = 0.0
+        for batch_x, batch_y in train_loader:
+            batch_x = batch_x.to(device, non_blocking=True)   # (B, T, C, H, W)
+            batch_y = batch_y.to(device, non_blocking=True)   # (B, out_shape)
+
+            optimizer.zero_grad()
+            preds = model(batch_x)
+            loss = customized_loss(batch_y, preds, cfg["loss"], cfg["threshold"], dist)
+            loss.backward()
+            optimizer.step()
+            total += loss.item() * len(batch_x)
+        train_loss = total / len(train_dataset)
+
+        val_loss = mean_loss_gru(model, x, y, val_ends, seq_len, cfg, dist, device)
+        history.append({"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss})
+
+        msg = f"Epoch {epoch}/{cfg['max_epochs']} - loss: {train_loss:.4f} - val_loss: {val_loss:.4f}"
+        if val_loss < best_val - cfg["min_delta"]:
+            best_val, best_epoch, bad_epochs = val_loss, epoch, 0
+            save_checkpoint(
+                out_dir / "model.pt",
+                model,
+                cfg,
+                best_epoch=best_epoch,
+                best_val_loss=best_val,
+            )
+            msg += "  (best, saved)"
+        else:
+            bad_epochs += 1
+        print(msg)
+
+        if bad_epochs >= cfg["patience"]:
+            print(f"Early stopping: no improvement for {cfg['patience']} epochs.")
+            break
+
+    summary = {
+        "name": out_dir.name,
+        "config": cfg,
+        "best_epoch": best_epoch,
+        "best_val_loss": best_val,
+        "epochs_run": len(history),
+        "train_seconds": round(time.time() - t0, 1),
+        "history": history,
+        "finished": True,
+    }
+    (out_dir / "history.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    print(f"Best epoch {best_epoch}, val_loss {best_val:.4f} -> {out_dir / 'model.pt'}")
+    return summary
+
+
 if __name__ == "__main__":
     args = parse_args()
-    cfg = dict(DEFAULTS, arch=args.arch, batch_size=args.batch_size, dropout=args.dropout, lr=args.lr,
+    cfg = dict(DEFAULTS, seq_len=args.seq_len, arch=args.arch, batch_size=args.batch_size, dropout=args.dropout, lr=args.lr,
                max_epochs=args.max_epochs, patience=args.patience, val_frac=args.val_frac,
                threshold=args.threshold, loss=args.loss, seed=args.seed,
                da=args.da, num_workers=args.num_workers, smooth_window=args.smooth_window)
@@ -207,5 +360,11 @@ if __name__ == "__main__":
     if cfg["smooth_window"] > 1:
         y = torch.from_numpy(smooth_labels(y.numpy(), track_ids, cfg["smooth_window"]))
     train_idx, val_idx = split_train_val(track_ids, len(x), cfg["val_frac"])
-    train_one(cfg, x, y, train_idx, val_idx, device,
-              Path(args.models_dir) / (args.name or run_name(cfg)))
+
+
+    out_dir = Path(args.models_dir) / (args.name or run_name(cfg))
+    if cfg["arch"].lower() in GRU_ARCHS:
+        train_one_gru(cfg, x, y, train_idx, val_idx, track_ids, device, out_dir)
+    else:
+        train_one(cfg, x, y, train_idx, val_idx, device, out_dir)
+
