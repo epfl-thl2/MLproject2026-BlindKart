@@ -20,6 +20,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from torchvision.models import MobileNet_V3_Small_Weights, mobilenet_v3_small
+
 
 class Sample:
     IMG_W = 128
@@ -224,9 +226,54 @@ def customized_loss(y_true, y_pred, loss="euclidean", threshold=THRESHOLD,
 
 
 # ---------------------------------------------------------------------------
-# Model: NVIDIA PilotNet
+# Models
 # ---------------------------------------------------------------------------
 
+# MobileNetV3
+class MobileNetV3Steering(nn.Module):
+    """Input: float32 (N, 3, H, W), RGB in [0, 1].
+    Output: (N, out_shape) in (-1, 1).
+    """
+
+    def __init__(self, dropout=0.2, out_shape=OUT_SHAPE, pretrained=True):
+        super().__init__()
+        self.pretrained = pretrained
+
+        weights = MobileNet_V3_Small_Weights.DEFAULT if pretrained else None
+        self.backbone = mobilenet_v3_small(weights=weights)
+
+        # Replace MobileNetV3's 1000-class head with a steering head matching the dataset output shape
+        # we change the classifier part of the model, which is nn.Sequentiel block that uses the prior 
+        # backbone features, to maje the 1000-class decision, instead we make it a continuous decision for steering
+        in_features = self.backbone.classifier[0].in_features
+        self.backbone.classifier = nn.Sequential(
+            nn.Linear(in_features, 128),
+            nn.Hardswish(inplace=True),
+            nn.Dropout(p=dropout),
+            nn.Linear(128, out_shape),
+        )
+
+        # Registered as buffers so .to(device) moves them automatically without
+        # treating them as trainable parameters.
+        self.register_buffer(
+            "imagenet_mean",    # the mean of the pixel values over the image for each channel
+            torch.tensor([0.485, 0.456, 0.406], dtype=torch.float32).view(1, 3, 1, 1),
+        )
+        self.register_buffer(
+            "imagenet_std",     # the std of the pixel values over the image for each channel
+            torch.tensor([0.229, 0.224, 0.225], dtype=torch.float32).view(1, 3, 1, 1),
+        )
+
+    def forward(self, x):
+        # Expects x already scaled to float in [0, 1] (from AugmentedTensorDataset when training
+        if self.pretrained:
+            mean = self.imagenet_mean.to(dtype=x.dtype)
+            std = self.imagenet_std.to(dtype=x.dtype)
+            x = (x - mean) / std
+        x = self.backbone(x)
+        return F.softsign(x)
+
+#  NVIDIA PilotNet
 class PilotNet(nn.Module):
     """Input: float32 (N, 3, 128, 128), RGB in [0, 1] (use to_model_input).
     Output: (N, OUT_SHAPE) in (-1, 1)."""
@@ -276,8 +323,16 @@ class PilotNet(nn.Module):
         return F.softsign(x)     # x / (1 + |x|), in (-1, 1)
 
 
-def create_model(dropout=0.2):
-    return PilotNet(dropout=dropout, out_shape=OUT_SHAPE)
+#def create_model(dropout=0.2):
+#    return PilotNet(dropout=dropout, out_shape=OUT_SHAPE)
+
+def create_model(arch="pilotnet", dropout=0.2, out_shape=OUT_SHAPE, pretrained=True):
+    arch = arch.lower()
+    if arch == "pilotnet":
+        return PilotNet(dropout=dropout, out_shape=out_shape)
+    if arch in ("mobilenet", "mobilenet_v3_small"):
+        return MobileNetV3Steering(dropout=dropout, out_shape=out_shape, pretrained=pretrained)
+    raise ValueError(f"Unsupported model architecture: {arch}")
 
 
 # ---------------------------------------------------------------------------
@@ -296,7 +351,13 @@ def load_model(path, device):
         state, config = ckpt["state_dict"], ckpt.get("config", {})
     else:
         state, config = ckpt, {}          # e.g. the old model_weights.pt
-    model = create_model(dropout=config.get("dropout", 0.0)).to(device)
+
+    model = create_model(
+        arch=config.get("arch", config.get("architecture", "pilotnet")),
+        dropout=config.get("dropout", 0.0),
+        pretrained=config.get("pretrained", True)
+        ).to(device)
+
     model.load_state_dict(state)
     model.eval()                          # no dropout at inference
     return model, config
