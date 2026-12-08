@@ -24,8 +24,9 @@ import csv
 import itertools
 import json
 from pathlib import Path
+import torch
 
-from common import get_device, load_train_data, split_train_val
+from common import get_device, load_train_data, split_train_val, smooth_labels
 from train_model import DEFAULTS, run_name, train_one
 
 
@@ -62,6 +63,7 @@ def parse_args():
     p.add_argument("--data-dir", default="data")
     p.add_argument("--models-dir", default="models")
     p.add_argument("--overwrite", action="store_true", help="re-train runs that already finished")
+    p.add_argument("--smooth-window", type=int, default=DEFAULTS["smooth_window"])
     return p.parse_args()
 
 
@@ -106,6 +108,8 @@ def main():
 
     # Load the data and make the split ONCE: every run sees exactly the same frames.
     x, y, track_ids = load_train_data(args.data_dir)
+    if args.smooth_window > 1:
+        y = torch.from_numpy(smooth_labels(y.numpy(), track_ids, args.smooth_window))
     train_idx, val_idx = split_train_val(track_ids, len(x), args.val_frac)
     print(f"{len(x)} frames: {len(train_idx)} train, {len(val_idx)} val")
 
@@ -118,7 +122,7 @@ def main():
         cfg = dict(DEFAULTS, arch=arch, batch_size=bs, dropout=do, lr=lr, da=da, seed=seed,
                    num_workers=args.num_workers,
                    max_epochs=args.max_epochs, patience=args.patience,
-                   val_frac=args.val_frac, threshold=args.threshold, loss=args.loss)
+                   val_frac=args.val_frac, threshold=args.threshold, loss=args.loss, smooth_window=args.smooth_window)
         run_dir = models_dir / run_name(cfg)
         if is_finished(run_dir) and not args.overwrite:
             print(f"[{k}/{len(grid)}] {run_dir.name}: already done, skipped")

@@ -237,6 +237,7 @@ class MobileNetV3Steering(nn.Module):
 
     def __init__(self, dropout=0.2, out_shape=OUT_SHAPE, pretrained=True):
         super().__init__()
+        self.pretrained = pretrained
 
         weights = MobileNet_V3_Small_Weights.DEFAULT if pretrained else None
         self.backbone = mobilenet_v3_small(weights=weights)
@@ -352,8 +353,8 @@ def load_model(path, device):
         state, config = ckpt, {}          # e.g. the old model_weights.pt
 
     model = create_model(
-        arch=config.get("architecture", "pilotnet"),
-        dropout=config.get("dropout", 0.0)
+        arch=config.get("arch", config.get("architecture", "pilotnet")),
+        dropout=config.get("dropout", 0.0),
         pretrained=config.get("pretrained", True)
         ).to(device)
 
