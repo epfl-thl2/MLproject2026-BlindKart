@@ -23,7 +23,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageDraw
 
-from augmentation import FILTER_NAMES, get_train_transforms
+from augmentation import FILTER_NAMES, N_FILTERS, get_train_transforms
 from common import normalize, set_seed
 
 HEADER = 18   # pixels of text above each column / row
@@ -53,10 +53,10 @@ def main():
 
     columns = [("original", None)]
     for k, name in enumerate(FILTER_NAMES):
-        mode = [0] * 5
+        mode = [0] * N_FILTERS
         mode[k] = 1
         columns.append((name, get_train_transforms(mode, always=True)))
-    columns.append(("all (train p)", get_train_transforms([1] * 5)))
+    columns.append(("all (train p)", get_train_transforms([1] * N_FILTERS)))
 
     # mmap_mode="r": read only the frames we need, not the whole file
     x = np.load(Path(args.data_dir) / "X.npy", mmap_mode="r")
