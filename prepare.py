@@ -29,6 +29,12 @@ Examples:
     python prepare.py --y-mask 1 0 0 0 0               # steering only (default)
     python prepare.py --size 200x66 --output-dir data_200x66
     python prepare.py samples/luigi_raceway samples/mario_raceway
+    python prepare.py --corrections-file corrections_kept.txt   # only the listed correction runs
+
+--corrections-file: a text file with the names of the correction folders to
+keep (one per line, or separated by spaces). The other "correction*" folders
+are left out; the full runs (desert1, luigi2, ...) are not affected. The
+folders stay on disk, nothing is deleted.
 """
 
 import argparse
@@ -41,6 +47,7 @@ import numpy as np
 from PIL import Image
 
 Y_NAMES = ["joystick_x", "joystick_y", "button_a", "button_b", "button_rb"]
+CORRECTION_PREFIX = "correction"   # same as SHORT_RUN_PREFIX in common.py
 
 
 # ---------------------------------------------------------------------------
@@ -72,6 +79,8 @@ def parse_args():
     p.add_argument("--output-dir", default="data", help="Where to save the .npy files (default: data)")
     p.add_argument("--size", type=parse_size, default=(128, 128),
                    help="Output image size WIDTHxHEIGHT (default: 128x128, what the model expects)")
+    p.add_argument("--corrections-file", default=None,
+                   help="text file listing the correction folders to keep (default: keep all)")
     p.add_argument("--y-mask", type=int, nargs=5, default=[1, 0, 0, 0, 0],
                    metavar=("X", "Y", "A", "B", "RB"),
                    help="Which of the 5 y columns to keep, 1 = keep, 0 = drop "
@@ -100,6 +109,18 @@ def find_sample_dirs(args):
         dirs = sorted(d for d in root.iterdir() if d.is_dir())
 
     dirs = [d for d in dirs if (d / "data.csv").is_file()]
+
+    if args.corrections_file:
+        keep = set(Path(args.corrections_file).read_text().split())
+        found = {d.name for d in dirs}
+        missing = sorted(keep - found)
+        if missing:
+            print(f"  ! listed in {args.corrections_file} but not found: {missing}")
+        dropped = [d.name for d in dirs if d.name.startswith(CORRECTION_PREFIX) and d.name not in keep]
+        dirs = [d for d in dirs if not d.name.startswith(CORRECTION_PREFIX) or d.name in keep]
+        print(f"corrections: {sum(d.name.startswith(CORRECTION_PREFIX) for d in dirs)} kept, "
+              f"{len(dropped)} left out")
+
     if not dirs:
         sys.exit("No sample folder with a data.csv was found.")
     return dirs
@@ -226,6 +247,7 @@ def main():
         "X_dtype": "uint8 (0-255, not normalized)",
         "resize_method": "PIL BOX (area averaging)",
         "y_mask": args.y_mask,
+        "corrections_file": args.corrections_file,
         "y_columns": [Y_NAMES[c] for c in keep_cols],
         "y_shape": list(y.shape),
         "frames_per_track": {str(t): int((track_ids == t).sum()) for t in sorted(set(track_ids))},

@@ -31,6 +31,8 @@ class Sample:
 
 OUT_SHAPE = 1
 THRESHOLD = 0.2
+SHORT_RUN_PREFIX = "correction"     # sample folders starting with this are short recovery runs
+SEQUENCE_ARCHS = {"mobilenet_gru", "mobilenet_v3_small_gru"}   # models that read several frames
 CLASS_NAMES = ["left", "straight", "right"]   # discrete labels -1, 0, 1
 
 
@@ -128,15 +130,18 @@ def load_test_data(data_dir="data"):
     return to_chw_uint8(x), y, set_ids, names
 
 
-def split_train_val(track_ids, n, val_frac=0.1):
-    """Return (train_idx, val_idx) as numpy int arrays.
+def split_train_val(track_ids, n, val_frac=0.1, short_prefix=SHORT_RUN_PREFIX, verbose=True):
+    """Return (train_idx, val_idx) as sorted numpy int arrays.
 
-    For EACH track, the last `val_frac` of its frames (a contiguous block) go to
-    validation. Why:
-      - consecutive frames are almost identical, so a random split would put
-        near-copies of validation frames in the training set (leak);
-      - taking the last 10% of the whole file (old code) means validation = the
-        end of the last track only, which says little about the other tracks.
+    Two kinds of sample folders ("tracks"):
+      - full runs (desert1, luigi2, ...): the last `val_frac` of each run (a
+        contiguous block) goes to validation. Consecutive frames are almost
+        identical, so a random split would leak near-copies into training.
+      - short recovery runs (folders starting with `short_prefix`, e.g.
+        correction1 ... correction109): too short to cut in two, so WHOLE runs
+        go to validation: round(val_frac * number of runs) of them, picked with
+        a fixed random generator -> the same runs every time (training,
+        grid search and evaluation all get the same split).
     """
     if track_ids is None:
         print("  ! track_ids.npy not found: validation = last part of the whole dataset")
@@ -144,13 +149,55 @@ def split_train_val(track_ids, n, val_frac=0.1):
         return np.arange(cut), np.arange(cut, n)
 
     track_ids = np.asarray(track_ids)
+    names = list(dict.fromkeys(track_ids.tolist()))           # unique, in order of appearance
+    is_short = {t: bool(short_prefix) and t.startswith(short_prefix) for t in names}
+    short = sorted(t for t in names if is_short[t])
+    rng = np.random.default_rng(0)                            # fixed: independent of the training seed
+    n_short_val = int(round(len(short) * val_frac))
+    short_val = set(rng.permutation(short)[:n_short_val].tolist()) if short else set()
+
     train_parts, val_parts = [], []
-    for t in dict.fromkeys(track_ids.tolist()):        # unique, in order of appearance
-        idx = np.flatnonzero(track_ids == t)             # frames of this track, in time order
-        n_val = int(round(len(idx) * val_frac))
-        train_parts.append(idx[: len(idx) - n_val])
-        val_parts.append(idx[len(idx) - n_val:])
-    return np.concatenate(train_parts), np.concatenate(val_parts)
+    for t in names:
+        idx = np.flatnonzero(track_ids == t)                  # frames of this run, in time order
+        if is_short[t]:
+            (val_parts if t in short_val else train_parts).append(idx)
+        else:
+            n_val = int(round(len(idx) * val_frac))
+            train_parts.append(idx[: len(idx) - n_val])
+            val_parts.append(idx[len(idx) - n_val:])
+
+    train_idx = np.sort(np.concatenate(train_parts))
+    val_idx = np.sort(np.concatenate(val_parts)) if val_parts else np.array([], dtype=np.int64)
+    if verbose:
+        print(f"  split: {len(names) - len(short)} full runs (last {val_frac:.0%} of each) + "
+              f"{len(short)} '{short_prefix}*' runs ({len(short_val)} whole runs in validation) "
+              f"-> {len(train_idx)} train / {len(val_idx)} val frames")
+    return train_idx, val_idx
+
+
+def sequence_windows(indices, group_ids, seq_len):
+    """Frame windows for the sequence (GRU) models.
+
+    For every frame t in `indices`, the window is the seq_len frames ending at t:
+    [t - seq_len + 1, ..., t]. A window never crosses into another group (run /
+    test sub-folder) nor outside `indices` (e.g. train vs val): when there is
+    not enough history, the first available frame is repeated, e.g. for the
+    2nd frame of a run with seq_len=4: [f0, f0, f0, f1].
+    Every frame is a target, including the first frames of a short correction run.
+
+    Returns (targets, windows): targets (M,) sorted frame indices,
+    windows (M, seq_len) frame indices, windows[:, -1] == targets.
+    """
+    idx = np.sort(np.asarray(indices, dtype=np.int64))
+    if len(idx) == 0:
+        return idx, np.zeros((0, seq_len), dtype=np.int64)
+    g = np.asarray(group_ids)[idx]
+    new_block = np.ones(len(idx), dtype=bool)           # True where a contiguous block starts
+    new_block[1:] = (idx[1:] != idx[:-1] + 1) | (g[1:] != g[:-1])
+    block_first = idx[new_block][np.cumsum(new_block) - 1]   # first frame of each frame's block
+    offsets = np.arange(seq_len) - (seq_len - 1)              # [-(T-1), ..., -1, 0]
+    windows = np.maximum(idx[:, None] + offsets[None, :], block_first[:, None])
+    return idx, windows
 
 
 def to_classes(values, threshold=THRESHOLD):
@@ -293,34 +340,31 @@ class MobileNetV3GRUSteering(nn.Module):
             return (x - mean) / std
         return x
 
-    def _encode_frames(self, x_seq):
-        # x_seq: (N, T, C, H, W) -> (N * T, C, H, W)
-        n, t, c, h, w = x_seq.shape
-        flat = self._normalize(x_seq.reshape(n * t, c, h, w))
-        feat = self.avgpool(self.features(flat))
-        proj = self.frame_proj(feat)
-        return proj.reshape(n, t, -1)
+    def encode_frames(self, frames):
+        """Per-frame features: (N, C, H, W) float in [0, 1] -> (N, 128).
+        In eval mode each frame is encoded independently of the others, so the
+        features of a frame can be computed ONCE and reused in every window
+        that contains it (used by predict_sequences and play.py)."""
+        feat = self.avgpool(self.features(self._normalize(frames)))
+        return self.frame_proj(feat)
 
-    def forward(
-        self,
-        x,
-        hidden: torch.Tensor | None = None,
-        return_hidden= False,
-    ):
+    def predict_from_features(self, seq_feats, hidden=None, return_hidden=False):
+        """(N, T, 128) features of T consecutive frames -> prediction for the LAST frame."""
+        gru_out, next_hidden = self.gru(seq_feats, hidden)   # gru_out: (N, T, hidden_size)
+        out = F.softsign(self.head(gru_out[:, -1, :]))
+        if return_hidden:
+            return out, next_hidden
+        return out
+
+    def forward(self, x, hidden=None, return_hidden=False):
         # Support both (N, T, C, H, W) sequences and single (N, C, H, W) frames
         if x.ndim == 4:
             x = x.unsqueeze(1)
         elif x.ndim != 5:
             raise ValueError(f"Expected 4D or 5D tensor, got shape {tuple(x.shape)}")
-
-        seq_feats = self._encode_frames(x)               # (N, T, 128)
-        gru_out, next_hidden = self.gru(seq_feats, hidden) # gru_out: (N, T, hidden_size)
-        last_step = gru_out[:, -1, :]                    # prediction for the latest frame
-        out = F.softsign(self.head(last_step))
-
-        if return_hidden:
-            return out, next_hidden
-        return out
+        n, t = x.shape[:2]
+        seq_feats = self.encode_frames(x.reshape(n * t, *x.shape[2:])).reshape(n, t, -1)
+        return self.predict_from_features(seq_feats, hidden, return_hidden)
 
 
 # MobileNetV3
@@ -458,7 +502,9 @@ def load_model(path, device):
     model = create_model(
         arch=config.get("arch", config.get("architecture", "pilotnet")),
         dropout=config.get("dropout", 0.0),
-        pretrained=config.get("pretrained", True)
+        pretrained=config.get("pretrained", True),
+        gru_hidden_size=config.get("gru_hidden_size", 128),
+        gru_num_layers=config.get("gru_num_layers", 1),
         ).to(device)
 
     model.load_state_dict(state)
@@ -466,14 +512,48 @@ def load_model(path, device):
     return model, config
 
 
+def is_sequence_model(model):
+    return isinstance(model, MobileNetV3GRUSteering)
+
+
 @torch.no_grad()
 def predict(model, x_uint8, device, batch_size=256):
-    """Continuous predictions (numpy float32, N x OUT_SHAPE), computed batch by batch."""
+    """Continuous predictions (numpy float32, N x OUT_SHAPE), one frame at a time.
+    For single-frame models. For a GRU model use predict_any / predict_sequences."""
     model.eval()
     out = []
     for i in range(0, len(x_uint8), batch_size):
         out.append(model(to_model_input(x_uint8[i:i + batch_size], device)).cpu())
     return torch.cat(out).numpy()
+
+
+@torch.no_grad()
+def predict_sequences(model, x_uint8, group_ids, seq_len, device, batch_size=256):
+    """GRU prediction for EVERY frame, using the seq_len frames that end at it
+    (same windows as in training, see sequence_windows). x_uint8 must be in time
+    order inside each group. Each frame is encoded once, then the windows reuse
+    the features: about as fast as predict()."""
+    model.eval()
+    if group_ids is None:
+        group_ids = np.zeros(len(x_uint8), dtype=np.int64)     # one single group
+    feats = torch.cat([model.encode_frames(to_model_input(x_uint8[i:i + batch_size], device))
+                       for i in range(0, len(x_uint8), batch_size)])          # (N, 128)
+    targets, windows = sequence_windows(np.arange(len(x_uint8)), group_ids, seq_len)
+    out = np.empty((len(x_uint8), OUT_SHAPE), dtype=np.float32)
+    for i in range(0, len(windows), batch_size):
+        w = torch.from_numpy(windows[i:i + batch_size]).to(feats.device)       # (B, T)
+        out[targets[i:i + batch_size]] = model.predict_from_features(feats[w]).cpu().numpy()
+    return out
+
+
+def predict_any(model, config, x_uint8, group_ids, device, batch_size=256):
+    """Predictions for any architecture.
+    group_ids: one id per frame (track or test sub-folder): a GRU only uses
+    history from the same group. Ignored by single-frame models."""
+    if is_sequence_model(model):
+        return predict_sequences(model, x_uint8, group_ids, config.get("seq_len", 8),
+                                 device, batch_size)
+    return predict(model, x_uint8, device, batch_size)
 
 
 # ---------------------------------------------------------------------------

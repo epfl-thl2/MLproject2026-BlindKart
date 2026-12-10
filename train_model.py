@@ -1,6 +1,9 @@
 #!/usr/bin/env python
 """
-train_model.py - train ONE PilotNet model on data/X.npy, data/y.npy.
+train_model.py - train ONE steering model on data/X.npy, data/y.npy.
+
+Architectures (--arch): pilotnet, mobilenet_v3_small, mobilenet_gru.
+mobilenet_gru reads --seq-len consecutive frames and predicts the steering of the last one.
 
 Output (in models/<name>/):
     model.pt       best checkpoint (lowest validation loss): weights + config
@@ -15,7 +18,9 @@ Examples:
     python train_model.py --batch-size 64 --dropout 0.1
     python train_model.py --max-epochs 100 --patience 10 --name long_run
     python train_model.py --da 0 0 1 0 0                    # with the distortion filter
-    python train_model.py --da 1 1 1 1 1 --num-workers 4    # all filters, 4 loading processes
+    python train_model.py --da 1 1 1 1 1 --num-workers 4    # the 5 first filters, 4 loading processes
+    python train_model.py --da 0 0 0 0 0 1 1                # hide the kart + the borders
+    python train_model.py --arch mobilenet_gru --seq-len 8 --lr 3e-4
 
 Data augmentation (--da) is applied to the TRAINING images only, a new random
 version of each image at every epoch. Validation images are never augmented.
@@ -31,9 +36,10 @@ import torch
 
 from torch.utils.data import DataLoader
 
-from augmentation import AugmentedTensorDataset, get_train_transforms
-from common import (Sample, class_distribution, create_model, customized_loss,
-                    get_device, load_train_data, save_checkpoint, set_seed,
+from augmentation import (N_FILTERS, AugmentedTensorDataset, SequenceAugmentedDataset,
+                          full_mode, get_train_transforms)
+from common import (SEQUENCE_ARCHS, Sample, class_distribution, create_model, customized_loss,
+                    get_device, load_train_data, save_checkpoint, sequence_windows, set_seed,
                     split_train_val, to_model_input, smooth_labels)
 
 DEFAULTS = {
@@ -49,14 +55,14 @@ DEFAULTS = {
     "threshold": 0.2,      # |steer| <= threshold -> "straight" (used for class weights)
     "loss": "euclidean",
     "seed": 0,
-    "da": [0, 0, 0, 0, 0],  # augmentation flags: gaussian, glare, distortion, color, motion
+    "da": [0] * N_FILTERS,  # augmentation flags: gaussian, glare, distortion, color, motion, car, border
     "num_workers": 0,      # processes preparing batches in parallel (0 = main process)
     "smooth_window": 1,    # frames in the label moving average (1 = no smoothing)
 }
 
 
 
-GRU_ARCHS = {"mobilenet_gru", "mobilenet_v3_small_gru"}
+GRU_ARCHS = SEQUENCE_ARCHS
 def run_name(cfg):
     arch = cfg.get("arch", DEFAULTS["arch"])
     da = "".join(str(v) for v in cfg["da"])
@@ -187,9 +193,9 @@ def parse_args():
     p.add_argument("--threshold", type=float, default=DEFAULTS["threshold"])
     p.add_argument("--loss", choices=["euclidean", "L2"], default=DEFAULTS["loss"])
     p.add_argument("--seed", type=int, default=DEFAULTS["seed"])
-    p.add_argument("--da", type=int, nargs=5, default=DEFAULTS["da"],
-                   metavar=("GAUSS", "GLARE", "DIST", "COLOR", "MOTION"),
-                   help="augmentation flags, e.g. --da 0 0 1 0 0 (distortion only)")
+    p.add_argument("--da", type=int, nargs="+", default=DEFAULTS["da"],
+                   help="augmentation flags: gaussian glare distortion color motion car border, "
+                        "e.g. --da 0 0 1 0 0 0 0 (distortion only). 5 flags = car and border off")
     p.add_argument("--num-workers", type=int, default=DEFAULTS["num_workers"],
                    help="processes preparing augmented batches (try 2-4 if training is slow)")
     p.add_argument("--data-dir", default="data")
@@ -200,44 +206,20 @@ def parse_args():
     return p.parse_args()
 
 
-def build_sequence_windows(indices, track_ids, seq_len):
-    """Return valid end-indices `t` where `[t - seq_len + 1 .. t]` are all in `indices`
-    and belong to the same track.
-    """
-    idx_set = set(np.asarray(indices, dtype=np.int64).tolist())
-    track_ids_np = np.asarray(track_ids)
-    valid_ends = []
-
-    for t in sorted(idx_set):
-        start = t - seq_len + 1
-        if start < 0:
-            continue
-        window = range(start, t + 1)
-        if all(i in idx_set for i in window) and np.all(track_ids_np[start:t + 1] == track_ids_np[t]):
-            valid_ends.append(t)
-
-    return np.asarray(valid_ends, dtype=np.int64)
-
-
-
 @torch.no_grad()
-def mean_loss_gru(model, x, y, val_ends, seq_len, cfg, dist, device, batch_size=64):
+def mean_loss_gru(model, x, y, windows, cfg, dist, device, batch_size=64):
+    """Validation loss of a GRU model. windows: (M, T) frame indices (sequence_windows)."""
     model.eval()
     total = 0.0
-    for i in range(0, len(val_ends), batch_size):
-        ends = val_ends[i:i + batch_size]
-        # Build (B, T, C, H, W) on device via to_model_input
-        seqs = []
-        for t in ends:
-            window_idx = torch.arange(t - seq_len + 1, t + 1)
-            seqs.append(to_model_input(x[window_idx], device))
-        batch_x = torch.stack(seqs, dim=0)   # (B, T, C, H, W)
-        batch_y = y[ends].to(device)
-
+    for i in range(0, len(windows), batch_size):
+        w = torch.from_numpy(windows[i:i + batch_size])                 # (B, T)
+        b, t = w.shape
+        batch_x = to_model_input(x[w.reshape(-1)], device).reshape(b, t, *x.shape[1:])  # (B, T, C, H, W)
+        batch_y = y[w[:, -1]].to(device)                                # label of the last frame
         preds = model(batch_x)
         loss = customized_loss(batch_y, preds, cfg["loss"], cfg["threshold"], dist)
-        total += loss.item() * len(ends)
-    return total / len(val_ends)
+        total += loss.item() * b
+    return total / len(windows)
 
 
 def train_one_gru(cfg, x, y, train_idx, val_idx, track_ids, device, out_dir):
@@ -250,10 +232,10 @@ def train_one_gru(cfg, x, y, train_idx, val_idx, track_ids, device, out_dir):
         raise ValueError("Empty validation set: increase --val-frac")
 
     seq_len = int(cfg.get("seq_len", DEFAULTS["seq_len"]))
-    train_ends = build_sequence_windows(train_idx, track_ids, seq_len)
-    val_ends = build_sequence_windows(val_idx, track_ids, seq_len)
-    if len(train_ends) == 0 or len(val_ends) == 0:
-        raise ValueError(f"Not enough consecutive frames in a track for seq_len={seq_len}")
+    # One window per frame: every training frame is a target, including the first
+    # frames of a short correction run (missing history = first frame repeated).
+    train_ends, train_windows = sequence_windows(train_idx, track_ids, seq_len)
+    val_ends, val_windows = sequence_windows(val_idx, track_ids, seq_len)
 
     dist = [float(d) for d in class_distribution(y.numpy()[train_ends], cfg["threshold"])]
 
@@ -273,9 +255,7 @@ def train_one_gru(cfg, x, y, train_idx, val_idx, track_ids, device, out_dir):
     optimizer = torch.optim.Adam(model.parameters(), lr=cfg["lr"])
 
     transform = get_train_transforms(mode=cfg["da"])
-    train_dataset = SequenceAugmentedDataset(
-        x, y, end_indices=train_ends, seq_len=seq_len, transform=transform
-    )
+    train_dataset = SequenceAugmentedDataset(x, y, train_windows, transform=transform)
     workers = cfg["num_workers"]
     train_loader = DataLoader(
         train_dataset,
@@ -310,7 +290,7 @@ def train_one_gru(cfg, x, y, train_idx, val_idx, track_ids, device, out_dir):
             total += loss.item() * len(batch_x)
         train_loss = total / len(train_dataset)
 
-        val_loss = mean_loss_gru(model, x, y, val_ends, seq_len, cfg, dist, device)
+        val_loss = mean_loss_gru(model, x, y, val_windows, cfg, dist, device)
         history.append({"epoch": epoch, "train_loss": train_loss, "val_loss": val_loss})
 
         msg = f"Epoch {epoch}/{cfg['max_epochs']} - loss: {train_loss:.4f} - val_loss: {val_loss:.4f}"
@@ -352,7 +332,7 @@ if __name__ == "__main__":
     cfg = dict(DEFAULTS, seq_len=args.seq_len, arch=args.arch, batch_size=args.batch_size, dropout=args.dropout, lr=args.lr,
                max_epochs=args.max_epochs, patience=args.patience, val_frac=args.val_frac,
                threshold=args.threshold, loss=args.loss, seed=args.seed,
-               da=args.da, num_workers=args.num_workers, smooth_window=args.smooth_window)
+               da=full_mode(args.da), num_workers=args.num_workers, smooth_window=args.smooth_window)
 
     device = get_device()
     print("device:", device)
