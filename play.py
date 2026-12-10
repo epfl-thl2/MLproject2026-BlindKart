@@ -1,6 +1,22 @@
 #!/usr/bin/env python
+"""
+play.py - let a trained model drive Mario Kart 64 (Windows, virtual Xbox pad via vgamepad).
+
+Works with every architecture:
+    - pilotnet, mobilenet_v3_small: one prediction per screenshot.
+    - mobilenet_gru: the prediction uses the last seq_len screenshots, taken
+      --seq-interval seconds apart (the spacing of the recorded training frames),
+      even if the control loop runs faster (--fps).
+
+Hold the left bumper (LB) of the real controller to drive manually.
+
+Examples:
+    python play.py --model models/<run>/model.pt
+    python play.py --model models/<gru_run>/model.pt --seq-interval 0.25
+"""
 
 import argparse
+from collections import deque
 import threading
 import time
 import mss
@@ -11,14 +27,46 @@ from inputs import get_gamepad
 from PIL import Image
 from termcolor import cprint
 
-from common import get_device, load_model, predict
+from common import Sample, get_device, is_sequence_model, load_model, predict, to_model_input
 
 
 def resize_image(obs):
-    """Resize to (width=128, height=128) to match the trained model."""
+    """Resize to the model size (128x128) with the SAME method as prepare.py (PIL BOX)."""
     img = Image.fromarray(obs).convert("RGB")
-    img = img.resize((128, 128), resample=Image.Resampling.BOX)
+    img = img.resize((Sample.IMG_W, Sample.IMG_H), resample=Image.Resampling.BOX)
     return np.asarray(img, dtype=np.uint8)
+
+
+class FrameHistory(object):
+    """Recent frame features of a GRU model, with the time they were taken.
+
+    The GRU was trained on windows of seq_len RECORDED frames, about
+    `interval` seconds apart. The control loop runs faster (e.g. 15 Hz), so the
+    window is rebuilt at every step by picking, for each of the times
+    now, now - interval, now - 2*interval, ..., the stored frame closest to it.
+    At the start (not enough history), the oldest frame is repeated: the same
+    rule as in training (see common.sequence_windows).
+    """
+
+    def __init__(self, seq_len, interval):
+        self.seq_len = seq_len
+        self.interval = interval
+        self.items = deque()          # (time, feature tensor)
+
+    def add(self, t, feature):
+        self.items.append((t, feature))
+        horizon = (self.seq_len - 1) * self.interval + 1.0      # keep a little more than needed
+        while t - self.items[0][0] > horizon:
+            self.items.popleft()
+
+    def window(self, now):
+        """(T, F) tensor: the features of the frames closest to now - k * interval, oldest first."""
+        times = np.array([t for t, _ in self.items])
+        picks = []
+        for k in range(self.seq_len - 1, -1, -1):
+            target = now - k * self.interval
+            picks.append(int(np.argmin(np.abs(times - target))))   # before the oldest -> oldest
+        return torch.stack([self.items[j][1] for j in picks])
 
 
 class XboxController(object):
@@ -73,13 +121,23 @@ def parse_args():
     p.add_argument("--left", type=int, default=0, help="Left offset in pixels")
     p.add_argument("--width", type=int, default=640, help="Capture width")
     p.add_argument("--height", type=int, default=480, help="Capture height")
+    p.add_argument("--seq-interval", type=float, default=0.25,
+                   help="GRU only: seconds between two frames of the window = the spacing of the "
+                        "recorded training frames (record.py: 200 ms + save time)")
     return p.parse_args()
 
 
 class WindowsActor(object):
     def __init__(self, args):
         self.device = get_device()
-        self.model, _ = load_model(args.model, self.device)
+        self.model, self.config = load_model(args.model, self.device)
+
+        # GRU: remember the features of the recent frames
+        self.is_seq = is_sequence_model(self.model)
+        if self.is_seq:
+            seq_len = self.config.get("seq_len", 8)
+            self.history = FrameHistory(seq_len, args.seq_interval)
+            print(f"Sequence model: {seq_len} frames, {args.seq_interval} s apart")
 
         self.sct = mss.mss()
         self.monitor = {
@@ -121,15 +179,28 @@ class WindowsActor(object):
 
         self.gamepad.update()
 
+    @torch.no_grad()
     def step(self):
         manual_override = self.real_controller.LeftBumper == 1
+        now = time.time()
+
+        # A GRU keeps watching during manual driving, so its history is ready when it takes over.
+        if self.is_seq or not manual_override:
+            obs = self.grab_screen()
+            vec = resize_image(obs)                                                  # (128, 128, 3) uint8
+            vec_tensor = torch.from_numpy(vec).permute(2, 0, 1).unsqueeze(0)         # (1, 3, 128, 128) uint8
+
+        if self.is_seq:
+            self.model.eval()
+            feature = self.model.encode_frames(to_model_input(vec_tensor, self.device))[0]   # (128,)
+            self.history.add(now, feature)
 
         if not manual_override:
-            obs = self.grab_screen()
-            vec = resize_image(obs)                                # (66, 200, 3) uint8
-            vec_tensor = torch.from_numpy(vec).unsqueeze(0).permute(0, 3, 1, 2)       # (1, 66, 200, 3) torch.uint8
-
-            raw_pred = predict(self.model, vec_tensor, self.device)[0]
+            if self.is_seq:
+                window = self.history.window(now).unsqueeze(0)                       # (1, T, 128)
+                raw_pred = self.model.predict_from_features(window)[0].cpu().numpy()
+            else:
+                raw_pred = predict(self.model, vec_tensor, self.device)[0]
 
             if len(raw_pred) == 1:
                 joystick = [float(raw_pred[0]), 0.0, 1.0, 0.0, 0.0]

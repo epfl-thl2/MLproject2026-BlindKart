@@ -11,12 +11,15 @@ Examples:
     python grid_search.py                                     # 4 x 5 = 20 runs
     python grid_search.py --arch mobilenet_v3_small --batch-sizes 32 64 --dropouts 0 0.1 0.2 --lrs 1e-3 3e-4
     python grid_search.py --archs pilotnet mobilenet_v3_small --batch-sizes 64 --dropouts 0.1 --seeds 0 1
+    python grid_search.py --archs pilotnet mobilenet_v3_small mobilenet_gru --batch-sizes 32 --dropouts 0.2 --lrs 3e-4 1e-4 --da 00000 11111
     python grid_search.py --seeds 0 1 2 --batch-sizes 64 --dropouts 0.1   # check the noise
 
     # augmentation study: best settings, no filter / each filter alone / all, 2 seeds
     python grid_search.py --batch-sizes 64 --dropouts 0.1 --seeds 0 1 --da 00000 10000 01000 00100 00010 00001 11111
 
---da takes one 5-digit code per setting: gaussian, glare, distortion, color, motion.
+--da takes one code per setting, 7 digits: gaussian, glare, distortion, color,
+motion, car, border (e.g. 0000011 = hide the kart + the borders). A 5-digit
+code from before still works: car and border are then off.
 """
 
 import argparse
@@ -27,14 +30,16 @@ from pathlib import Path
 import torch
 
 from common import get_device, load_train_data, split_train_val, smooth_labels
-from train_model import DEFAULTS, run_name, train_one
+from augmentation import N_FILTERS, full_mode
+from train_model import DEFAULTS, GRU_ARCHS, run_name, train_one, train_one_gru
 
 
 def parse_da(text):
-    """'00100' -> [0, 0, 1, 0, 0]"""
-    if len(text) != 5 or any(c not in "01" for c in text):
-        raise argparse.ArgumentTypeError(f"--da codes must be 5 digits 0/1 like 00100, got '{text}'")
-    return [int(c) for c in text]
+    """'0010000' -> [0, 0, 1, 0, 0, 0, 0]; '00100' (old code) -> same"""
+    if len(text) not in (5, N_FILTERS) or any(c not in "01" for c in text):
+        raise argparse.ArgumentTypeError(
+            f"--da codes must be {N_FILTERS} (or 5) digits 0/1 like 0010000, got '{text}'")
+    return full_mode([int(c) for c in text])
 
 
 def parse_args():
@@ -48,12 +53,14 @@ def parse_args():
         default=[DEFAULTS["arch"]],
         help="Model architecture(s) to train, e.g. pilotnet mobilenet_v3_small",
     )
+    p.add_argument("--seq-len", type=int, default=DEFAULTS["seq_len"],
+                   help="frames per sequence for mobilenet_gru (ignored by the other models)")
     p.add_argument("--batch-sizes", type=int, nargs="+", default=[16, 32, 64, 128])
     p.add_argument("--dropouts", type=float, nargs="+", default=[0.0, 0.05, 0.1, 0.15, 0.2])
     p.add_argument("--lrs", type=float, nargs="+", default=[DEFAULTS["lr"]])
     p.add_argument("--seeds", type=int, nargs="+", default=[0])
-    p.add_argument("--da", type=parse_da, nargs="+", default=[[0, 0, 0, 0, 0]],
-                   help="augmentation codes, e.g. --da 00000 00100 11111")
+    p.add_argument("--da", type=parse_da, nargs="+", default=[[0] * N_FILTERS],
+                   help="augmentation codes, e.g. --da 0000000 1111100 1111111")
     p.add_argument("--num-workers", type=int, default=DEFAULTS["num_workers"])
     p.add_argument("--max-epochs", type=int, default=DEFAULTS["max_epochs"])
     p.add_argument("--patience", type=int, default=DEFAULTS["patience"])
@@ -85,6 +92,7 @@ def write_summary(models_dir):
         rows.append({
             "name": s["name"], "arch": c.get("arch", "pilotnet"), "batch_size": c["batch_size"], "dropout": c["dropout"],
             "lr": c["lr"], "da": "".join(str(v) for v in c.get("da", [0] * 5)),
+            "seq_len": c.get("seq_len", "") if c.get("arch", "pilotnet") in GRU_ARCHS else "",
             "seed": c["seed"], "best_epoch": s["best_epoch"],
             "epochs_run": s["epochs_run"], "best_val_loss": round(s["best_val_loss"], 5),
             "train_seconds": s["train_seconds"],
@@ -119,7 +127,7 @@ def main():
     print(f"{len(grid)} runs in the grid")
 
     for k, (arch, bs, do, lr, da, seed) in enumerate(grid, start=1):
-        cfg = dict(DEFAULTS, arch=arch, batch_size=bs, dropout=do, lr=lr, da=da, seed=seed,
+        cfg = dict(DEFAULTS, arch=arch, seq_len=args.seq_len, batch_size=bs, dropout=do, lr=lr, da=da, seed=seed,
                    num_workers=args.num_workers,
                    max_epochs=args.max_epochs, patience=args.patience,
                    val_frac=args.val_frac, threshold=args.threshold, loss=args.loss, smooth_window=args.smooth_window)
@@ -128,14 +136,17 @@ def main():
             print(f"[{k}/{len(grid)}] {run_dir.name}: already done, skipped")
             continue
         print(f"\n[{k}/{len(grid)}] {run_dir.name}")
-        train_one(cfg, x, y, train_idx, val_idx, device, run_dir)
+        if arch.lower() in GRU_ARCHS:      # sequence model: needs the tracks to build the windows
+            train_one_gru(cfg, x, y, train_idx, val_idx, track_ids, device, run_dir)
+        else:
+            train_one(cfg, x, y, train_idx, val_idx, device, run_dir)
         write_summary(models_dir)          # updated after every run
 
     rows = write_summary(models_dir)
     print(f"\nAll runs (best val loss first), saved to {models_dir / 'grid_summary.csv'}:")
-    print(f"{'name':<36} {'arch':<18} {'best_epoch':>10} {'val_loss':>9} {'time_s':>8}")
+    print(f"{'name':<52} {'best_epoch':>10} {'val_loss':>9} {'time_s':>8}")
     for r in rows:
-        print(f"{r['name']:<36} {r['arch']:<18} {r['best_epoch']:>10} {r['best_val_loss']:>9.4f} {r['train_seconds']:>8}")
+        print(f"{r['name']:<52} {r['best_epoch']:>10} {r['best_val_loss']:>9.4f} {r['train_seconds']:>8}")
 
 
 if __name__ == "__main__":

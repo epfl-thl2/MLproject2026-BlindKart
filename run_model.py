@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 
 from common import (classification_metrics, format_confusion_matrix, get_device,
-                    load_model, load_test_data, predict, to_classes)
+                    load_model, load_test_data, predict_any, to_classes)
 
 
 def parse_args():
@@ -33,13 +33,14 @@ def parse_args():
     return p.parse_args()
 
 
-def run_test(model, args, device):
+def run_test(model, config, args, device):
     test = load_test_data(args.data_dir)
     if test is None:
         raise SystemExit(f"{args.data_dir}/X_test.npy not found: run prepare_test.py first.")
-    x_test, y_test, _, _ = test
+    x_test, y_test, set_ids, _ = test
 
-    preds = predict(model, x_test, device)            # continuous, in (-1, 1)
+    # continuous, in (-1, 1). A GRU uses the previous images of the same sub-folder as history.
+    preds = predict_any(model, config, x_test, set_ids, device)
     metrics = classification_metrics(to_classes(y_test, args.threshold),
                                      to_classes(preds, args.threshold))
 
@@ -57,10 +58,10 @@ def run_test(model, args, device):
 if __name__ == "__main__":
     args = parse_args()
     device = get_device()
-    model, _ = load_model(args.model, device)      # also calls model.eval()
+    model, config = load_model(args.model, device)      # also calls model.eval()
 
     if args.mode == "test":
-        run_test(model, args, device)
+        run_test(model, config, args, device)
     elif args.mode == "irl-test":
         print("irl testing not implemented yet!\n")
     elif args.mode == "irl":

@@ -14,6 +14,11 @@ macro F1, per-class precision/recall/F1, confusion matrix, and the rate of
 Accuracy alone is misleading: "always straight" already gets ~56%, see
 majority_baseline_accuracy.
 
+GRU models: each frame is predicted from the seq_len frames ending at it
+(same track / same test sub-folder), like in training. On the test set the
+"history" is the previous labelled images of the same sub-folder, which are
+further apart in time than the training frames (see --gru-test-history).
+
 --phone-val: test sub-sets used to CHOOSE the model. The other sub-sets stay
 an untouched test set. If you pick the best model on the same images you
 report, the score you report is optimistic.
@@ -37,7 +42,7 @@ from pathlib import Path
 import numpy as np
 
 from common import (classification_metrics, format_confusion_matrix,
-                    get_device, load_model, load_test_data, load_train_data, predict,
+                    get_device, load_model, load_test_data, load_train_data, predict_any,
                     regression_metrics, split_train_val, to_classes, smooth_labels)
 
 
@@ -54,6 +59,9 @@ def parse_args():
                    help="test sub-set names used for model selection (kept out of 'test')")
     p.add_argument("--no-train", action="store_true", help="skip the train/val sets (faster)")
     p.add_argument("--batch-size", type=int, default=256)
+    p.add_argument("--gru-test-history", choices=["consecutive", "none"], default="consecutive",
+                   help="GRU on the test set: use the previous images of the same sub-folder "
+                        "as history (consecutive), or the current image repeated (none)")
     return p.parse_args()
 
 
@@ -125,7 +133,7 @@ def main():
             if vf not in splits:
                 splits[vf] = split_train_val(track_ids, len(y_tr), vf)
             tr_idx, va_idx = splits[vf]
-            p_all = predict(model, x_tr, device, args.batch_size)   # once, then sliced
+            p_all = predict_any(model, cfg, x_tr, track_ids, device, args.batch_size)  # once, then sliced
             y_ref = smooth_labels(y_tr, track_ids, cfg.get("smooth_window", 1))
             for set_name, idx in (("train", tr_idx), ("val", va_idx)):
                 yt, yp = y_ref[idx], p_all[idx]
@@ -133,7 +141,8 @@ def main():
                                          **classification_metrics(to_classes(yt, t), to_classes(yp, t))}
 
         if test is not None:
-            p_te = predict(model, x_te, device, args.batch_size)
+            test_groups = set_ids if args.gru_test_history == "consecutive" else np.arange(len(set_ids))
+            p_te = predict_any(model, cfg, x_te, test_groups, device, args.batch_size)
             true_c, pred_c = to_classes(y_te, t), to_classes(p_te, t)
             if is_pval.any():
                 res["sets"]["phone_val"] = classification_metrics(true_c[is_pval], pred_c[is_pval])
@@ -152,7 +161,7 @@ def main():
 
         (out_dir / f"{name}.json").write_text(json.dumps(res, indent=2), encoding="utf-8")
 
-        row = {"model": name, "batch_size": cfg.get("batch_size"), "dropout": cfg.get("dropout"),
+        row = {"model": name, "arch": cfg.get("arch", "pilotnet"), "batch_size": cfg.get("batch_size"), "dropout": cfg.get("dropout"),
                "lr": cfg.get("lr"), "da": "".join(str(v) for v in cfg.get("da", [0] * 5))}
         for set_name in ("train", "val", "phone_val", "test"):
             m = res["sets"].get(set_name)
@@ -181,9 +190,9 @@ def main():
     cols = [c for c in ("val_mae", "val_f1", "phone_val_f1", "test_acc", "test_bal_acc",
                         "test_f1", "test_opposite") if c in fields]
     print(f"\nSorted by {key} (full table: {out_dir / 'summary.csv'})")
-    print(f"{'model':<36}" + "".join(f"{c:>14}" for c in cols))
+    print(f"{'model':<52}" + "".join(f"{c:>14}" for c in cols))
     for r in rows:
-        print(f"{r['model']:<36}" + "".join(f"{r.get(c, float('nan')):>14.4f}" for c in cols))
+        print(f"{r['model']:<52}" + "".join(f"{r.get(c, float('nan')):>14.4f}" for c in cols))
 
     best = rows[0]["model"]
     best_res = json.loads((out_dir / f"{best}.json").read_text(encoding="utf-8"))
