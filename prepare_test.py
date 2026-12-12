@@ -42,7 +42,7 @@ from PIL import Image
 
 from prepare import load_and_resize, parse_size
 
-VALID_LABELS = {-1.0, 0.0, 1.0}
+VALID_LABELS = {-1.0, 0.0, 1.0} #left, straight, right
 
 
 def parse_args():

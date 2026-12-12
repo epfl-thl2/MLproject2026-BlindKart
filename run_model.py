@@ -10,10 +10,15 @@ Examples:
 import argparse
 import json
 from pathlib import Path
+import time
+from collections import Counter
 
 from common import (classification_metrics, format_confusion_matrix, get_device,
                     load_model, load_test_data, predict_any, to_classes)
-
+import cv2
+import numpy as np
+import torch
+from PIL import Image
 
 def parse_args():
     p = argparse.ArgumentParser(description="Run one trained model.")
@@ -30,8 +35,15 @@ def parse_args():
     p.add_argument("--model", default="model_weights.pt", help="checkpoint (.pt) to load")
     p.add_argument("--data-dir", default="data")
     p.add_argument("--threshold", type=float, default=0.2)
+    p.add_argument("--cam", type=int, default=0, help="Camera index (0 = default, 1 = external/phone)")
     return p.parse_args()
 
+def preprocess_frame(frame_bgr, size=(128, 128)):
+    """Convert an OpenCV BGR frame to a uint8 tensor (1, 3, H, W) matching training."""
+    frame_rgb = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2RGB)
+    img = Image.fromarray(frame_rgb).resize(size, resample=Image.Resampling.BOX)
+    arr = np.asarray(img, dtype=np.uint8)
+    return torch.from_numpy(arr).unsqueeze(0).permute(0, 3, 1, 2)
 
 def run_test(model, config, args, device):
     test = load_test_data(args.data_dir)
@@ -54,6 +66,58 @@ def run_test(model, config, args, device):
     out_path.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
     print(f"Saved metrics to {out_path}")
 
+def run_irl(model, config, args, device):
+    cap = cv2.VideoCapture(args.cam)
+    if not cap.isOpened():
+        raise SystemExit(f"Could not open camera index {args.cam}")
+
+    # Retrieve expected (width, height) from checkpoint config if available, else default to (128, 128)
+    img_w = config.get("img_w", 128) if isinstance(config, dict) else 128
+    img_h = config.get("img_h", 128) if isinstance(config, dict) else 128
+    target_size = (
+        tuple(config["image_size_wh"])
+        if isinstance(config, dict) and "image_size_wh" in config
+        else (img_w, img_h)
+    )
+
+    # Check whether to_classes in common.py returns {0, 1, 2} or {-1, 0, 1}
+    LABELS = {
+        -1: "left",
+        0: "straight",
+        1: "right",
+    }
+
+    last_direction = None
+    set_ids = np.array([0])
+
+    print("Camera started. Press Ctrl+C to quit.")
+
+    try:
+        while True:
+            
+            ret, frame = cap.read()
+            if not ret:
+                continue
+            
+            cv2.imshow("Camera test: should see the screen", frame)
+            if cv2.waitKey(1) & 0xFF == ord("q"):
+                break
+            vec_tensor = preprocess_frame(frame, size=target_size)
+            preds = predict_any(model, config, vec_tensor, set_ids, device)
+            raw_pred = float(np.asarray(preds).reshape(-1)[0])
+
+            cls_id = int(to_classes(np.array([raw_pred]), args.threshold)[0])
+            direction = LABELS.get(cls_id, "straight")
+
+            if direction != last_direction:
+                print(direction)
+                last_direction = direction
+            #print(f"{direction} (raw: {raw_pred:+.2f}, cls: {cls_id})")
+    except KeyboardInterrupt:
+        pass
+    finally:
+        cap.release()
+
 
 if __name__ == "__main__":
     args = parse_args()
@@ -65,4 +129,4 @@ if __name__ == "__main__":
     elif args.mode == "irl-test":
         print("irl testing not implemented yet!\n")
     elif args.mode == "irl":
-        print("irl running not implemented yet!\n")
+       run_irl(model, config, args, device)
