@@ -5,6 +5,7 @@ For comparing many models, use evaluate_models.py instead.
 
 Examples:
     python run_model.py --mode test --model models/bs32_do0.1_lr0.001_s0/model.pt
+    python run_model.py --mode copilot --model models/bs32_do0.1_lr0.001_s0/model.pt
 """
 
 import argparse
@@ -12,6 +13,7 @@ import json
 from pathlib import Path
 import time
 from collections import Counter
+import mss
 
 from common import (classification_metrics, format_confusion_matrix, get_device,
                     load_model, load_test_data, predict_any, to_classes)
@@ -24,12 +26,13 @@ def parse_args():
     p = argparse.ArgumentParser(description="Run one trained model.")
     p.add_argument(
         "--mode",
-        choices=["test", "irl-test", "irl"],
+        choices=["test", "copilot", "irl"],
         default="test",
         help=(
             "'test' = evaluate on the test set (data/X_test.npy, made by prepare_test.py), "
             "'irl-test' = run on IRL camera footage for testing, "
             "'irl' = just run on IRL camera footage."
+            "'copilot' = capture top-left game window and print steering directions."
         ),
     )
     p.add_argument("--model", default="model_weights.pt", help="checkpoint (.pt) to load")
@@ -65,6 +68,53 @@ def run_test(model, config, args, device):
     out_path = Path(f"metrics_{Path(args.model).parent.name or 'single_run'}.json")
     out_path.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
     print(f"Saved metrics to {out_path}")
+
+
+def run_copilot(model, config, args, device):
+    img_w = config.get("img_w", 128) if isinstance(config, dict) else 128
+    img_h = config.get("img_h", 128) if isinstance(config, dict) else 128
+    target_size = (
+        tuple(config["image_size_wh"])
+        if isinstance(config, dict) and "image_size_wh" in config
+        else (img_w, img_h)
+    )
+
+    monitor = {"top": 30, "left": 0, "width": 640, "height": 480}
+
+    LABELS = {
+        0: "left",
+        1: "straight",
+        2: "right",
+    }
+
+    last_direction = None
+    set_ids = np.array([0])
+
+    print("Copilot started (top-left window). Press Ctrl+C to quit.")
+
+    with mss.mss() as sct:
+        try:
+            while True:
+                sct_img = sct.grab(monitor)
+                img_rgb = np.array(Image.frombytes("RGB", sct_img.size, sct_img.bgra, "raw", "BGRX"))
+                img = Image.fromarray(img_rgb).resize(target_size, resample=Image.Resampling.BOX)
+                arr = np.asarray(img, dtype=np.uint8)
+                vec_tensor = torch.from_numpy(arr).unsqueeze(0).permute(0, 3, 1, 2)
+
+                preds = predict_any(model, config, vec_tensor, set_ids, device)
+                raw_pred = float(np.asarray(preds).reshape(-1)[0])
+
+                cls_id = int(to_classes(np.array([raw_pred]), args.threshold)[0])
+                direction = LABELS.get(cls_id, "straight")
+
+                if direction != last_direction:
+                    print(direction)
+                    last_direction = direction
+
+                time.sleep(0.05)  # ~20 FPS
+        except KeyboardInterrupt:
+            pass
+    
 
 def run_irl(model, config, args, device):
     cap = cv2.VideoCapture(args.cam)
@@ -126,7 +176,7 @@ if __name__ == "__main__":
 
     if args.mode == "test":
         run_test(model, config, args, device)
-    elif args.mode == "irl-test":
-        print("irl testing not implemented yet!\n")
+    elif args.mode == "copilot":
+        run_copilot(model, config, args, device)
     elif args.mode == "irl":
        run_irl(model, config, args, device)
