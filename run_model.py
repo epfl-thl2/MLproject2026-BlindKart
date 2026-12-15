@@ -79,16 +79,22 @@ def run_copilot(model, config, args, device):
         else (img_w, img_h)
     )
 
+    # Fixed top-left capture region matching play.py / record.py (skips window title bar)
     monitor = {"top": 30, "left": 0, "width": 640, "height": 480}
 
-    LABELS = {
-        0: "left",
-        1: "straight",
-        2: "right",
-    }
-
-    last_direction = None
     set_ids = np.array([0])
+    last_direction = "straight"
+    last_print_time = 0.0
+
+    # Stabilization parameters 
+    #the idea is to take into account several image prediction. Alpha is the weight of the reaction. 
+    #Alpha = 0, there is no trust in the raw image. Alpha = 1, the decision is based uniquely on raw image 
+    #let say smooth is the prediciton, smooth_t = alpha*raw_t + (1-alpha)*raw_t-1
+    smooth_pred = 0.0
+    alpha = 0.3              # Smoothing factor (smaller = slower and smoother)
+    enter_thresh = 0.25      # Threshold to trigger a turn
+    exit_thresh = 0.15       # Threshold to return to straight (hysteresis)
+    min_interval = 0.35      # Minimum cooldown (in seconds) between printed changes
 
     print("Copilot started (top-left window). Press Ctrl+C to quit.")
 
@@ -104,17 +110,31 @@ def run_copilot(model, config, args, device):
                 preds = predict_any(model, config, vec_tensor, set_ids, device)
                 raw_pred = float(np.asarray(preds).reshape(-1)[0])
 
-                cls_id = int(to_classes(np.array([raw_pred]), args.threshold)[0])
-                direction = LABELS.get(cls_id, "straight")
+                # 1. Temporal smoothing of the raw steering prediction
+                smooth_pred = alpha * raw_pred + (1.0 - alpha) * smooth_pred
 
-                if direction != last_direction:
-                    print(direction)
+                # 2. Decision with hysteresis (prevents rapid flickering around a single threshold)
+                if smooth_pred < -enter_thresh:
+                    direction = "left"
+                elif smooth_pred > enter_thresh:
+                    direction = "right"
+                elif abs(smooth_pred) < exit_thresh:
+                    direction = "straight"
+                else:
+                    direction = last_direction
+
+                # 3. Print only when direction changes AND cooldown has elapsed
+                now = time.time()
+                if direction != last_direction and (now - last_print_time) >= min_interval:
+                    print(f"{direction:<8} ({smooth_pred:+.2f})")
                     last_direction = direction
+                    last_print_time = now
 
-                time.sleep(0.05)  # ~20 FPS
+                time.sleep(0.05)  # ~20 FPS background loop
         except KeyboardInterrupt:
             pass
-    
+
+
 
 def run_irl(model, config, args, device):
     cap = cv2.VideoCapture(args.cam)
