@@ -26,3 +26,9 @@ To run the labelizer for test set: python .\test_generator.py
 [A]: left, [W]: straight ahead, [D]: right, [space]: skip, [Q]: leave & register
 
 
+
+run model
+---------
+to know which cam to use : python -c "import cv2; [print(f'Index {i}:', (r:=cv2.VideoCapture(i).read())[0], r[1].shape if r[0] else None) for i in range(3)]"
+
+

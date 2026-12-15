@@ -1,3 +1,4 @@
+#!/usr/bin/env python
 """
 run_model.py - run ONE trained model on the test set or (later) on live footage.
 
@@ -6,13 +7,15 @@ For comparing many models, use evaluate_models.py instead.
 Examples:
     python run_model.py --mode test --model models/bs32_do0.1_lr0.001_s0/model.pt
     python run_model.py --mode copilot --model models/bs32_do0.1_lr0.001_s0/model.pt
+    python run_model.py --mode irl --model models/bs32_do0.1_lr0.001_s0/model.pt --cam 0
 """
+
+
 
 import argparse
 import json
 from pathlib import Path
 import time
-from collections import Counter
 import mss
 
 from common import (classification_metrics, format_confusion_matrix, get_device,
@@ -22,6 +25,7 @@ import numpy as np
 import torch
 from PIL import Image
 
+
 def parse_args():
     p = argparse.ArgumentParser(description="Run one trained model.")
     p.add_argument(
@@ -30,16 +34,16 @@ def parse_args():
         default="test",
         help=(
             "'test' = evaluate on the test set (data/X_test.npy, made by prepare_test.py), "
-            "'irl-test' = run on IRL camera footage for testing, "
-            "'irl' = just run on IRL camera footage."
+            "'irl' = run on IRL camera footage and print steering directions, "
             "'copilot' = capture top-left game window and print steering directions."
         ),
     )
     p.add_argument("--model", default="model_weights.pt", help="checkpoint (.pt) to load")
     p.add_argument("--data-dir", default="data")
-    p.add_argument("--threshold", type=float, default=0.2)
+    p.add_argument("--threshold", type=float, default=0.2)  # threshold for classified values
     p.add_argument("--cam", type=int, default=0, help="Camera index (0 = default, 1 = external/phone)")
     return p.parse_args()
+
 
 def preprocess_frame(frame_bgr, size=(128, 128)):
     """Convert an OpenCV BGR frame to a uint8 tensor (1, 3, H, W) matching training."""
@@ -47,6 +51,7 @@ def preprocess_frame(frame_bgr, size=(128, 128)):
     img = Image.fromarray(frame_rgb).resize(size, resample=Image.Resampling.BOX)
     arr = np.asarray(img, dtype=np.uint8)
     return torch.from_numpy(arr).unsqueeze(0).permute(0, 3, 1, 2)
+
 
 def run_test(model, config, args, device):
     test = load_test_data(args.data_dir)
@@ -86,10 +91,10 @@ def run_copilot(model, config, args, device):
     last_direction = "straight"
     last_print_time = 0.0
 
-    # Stabilization parameters 
-    #the idea is to take into account several image prediction. Alpha is the weight of the reaction. 
-    #Alpha = 0, there is no trust in the raw image. Alpha = 1, the decision is based uniquely on raw image 
-    #let say smooth is the prediciton, smooth_t = alpha*raw_t + (1-alpha)*raw_t-1
+    # Stabilization parameters
+    # The idea is to take into account several image predictions. Alpha is the weight of the reaction.
+    # Alpha = 0: no trust in the raw image. Alpha = 1: decision is based uniquely on the raw image.
+    # smooth_t = alpha * raw_t + (1 - alpha) * smooth_{t-1}
     smooth_pred = 0.0
     alpha = 0.3              # Smoothing factor (smaller = slower and smoother)
     enter_thresh = 0.25      # Threshold to trigger a turn
@@ -135,7 +140,6 @@ def run_copilot(model, config, args, device):
             pass
 
 
-
 def run_irl(model, config, args, device):
     cap = cv2.VideoCapture(args.cam)
     if not cap.isOpened():
@@ -150,43 +154,58 @@ def run_irl(model, config, args, device):
         else (img_w, img_h)
     )
 
-    # Check whether to_classes in common.py returns {0, 1, 2} or {-1, 0, 1}
-    LABELS = {
-        -1: "left",
-        0: "straight",
-        1: "right",
-    }
-
-    last_direction = None
     set_ids = np.array([0])
+    last_direction = "straight"
+    last_print_time = 0.0
 
-    print("Camera started. Press Ctrl+C to quit.")
+    # Stabilization parameters for noisy live camera feed
+    smooth_pred = 0.0
+    alpha = 0.3              # Smoothing factor (smaller = slower and smoother)
+    enter_thresh = 0.25      # Threshold to trigger a turn
+    exit_thresh = 0.15       # Threshold to return to straight (hysteresis)
+    min_interval = 0.35      # Minimum cooldown (in seconds) between printed changes
+
+    print("Camera started. Press [Q] in preview window or Ctrl+C to quit.")
 
     try:
         while True:
-            
             ret, frame = cap.read()
             if not ret:
                 continue
-            
+
             cv2.imshow("Camera test: should see the screen", frame)
             if cv2.waitKey(1) & 0xFF == ord("q"):
                 break
+
             vec_tensor = preprocess_frame(frame, size=target_size)
             preds = predict_any(model, config, vec_tensor, set_ids, device)
             raw_pred = float(np.asarray(preds).reshape(-1)[0])
 
-            cls_id = int(to_classes(np.array([raw_pred]), args.threshold)[0])
-            direction = LABELS.get(cls_id, "straight")
+            # 1. Temporal smoothing of the raw steering prediction
+            smooth_pred = alpha * raw_pred + (1.0 - alpha) * smooth_pred
 
-            if direction != last_direction:
-                print(direction)
+            # 2. Decision with hysteresis (prevents rapid flickering around a single threshold)
+            if smooth_pred < -enter_thresh:
+                direction = "left"
+            elif smooth_pred > enter_thresh:
+                direction = "right"
+            elif abs(smooth_pred) < exit_thresh:
+                direction = "straight"
+            else:
+                direction = last_direction
+
+            # 3. Print only when direction changes AND cooldown has elapsed
+            now = time.time()
+            if direction != last_direction and (now - last_print_time) >= min_interval:
+                print(f"{direction:<8} ({smooth_pred:+.2f})")
                 last_direction = direction
-            #print(f"{direction} (raw: {raw_pred:+.2f}, cls: {cls_id})")
+                last_print_time = now
+
     except KeyboardInterrupt:
         pass
     finally:
         cap.release()
+        cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":
@@ -199,4 +218,4 @@ if __name__ == "__main__":
     elif args.mode == "copilot":
         run_copilot(model, config, args, device)
     elif args.mode == "irl":
-       run_irl(model, config, args, device)
+        run_irl(model, config, args, device)
