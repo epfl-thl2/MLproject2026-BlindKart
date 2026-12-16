@@ -1,7 +1,8 @@
 BLIND KART
 ----------
 ----------
-
+This project is to developpe an autonomous copilote to give access to gaming to blind people. We choose the video game Mario Kart 64. 
+The main idea is to connect a camera pointing to a screen and use voice order to guide the blind person in the circuit. 
 
 
 Dependencies
