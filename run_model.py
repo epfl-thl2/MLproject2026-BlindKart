@@ -163,8 +163,8 @@ def run_copilot(model, config, args, device):
                 raw_pred = float(np.asarray(preds).reshape(-1)[0])
 
                 # 1. Temporal smoothing of the raw steering prediction
-                #smooth_pred = alpha * raw_pred + (1.0 - alpha) * smooth_pred
-                smooth_pred = raw_pred
+                smooth_pred = alpha * raw_pred + (1.0 - alpha) * smooth_pred
+                #smooth_pred = raw_pred
                 # 2. Decision with hysteresis (prevents rapid flickering around a single threshold)
                 if smooth_pred < -enter_thresh:
                     direction = "left"
