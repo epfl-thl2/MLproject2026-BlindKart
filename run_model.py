@@ -96,10 +96,8 @@ def run_copilot(model, config, args, device):
     # Alpha = 0: no trust in the raw image. Alpha = 1: decision is based uniquely on the raw image.
     # smooth_t = alpha * raw_t + (1 - alpha) * smooth_{t-1}
     smooth_pred = 0.0
-    alpha = 0.3              # Smoothing factor (smaller = slower and smoother)
-    enter_thresh = 0.25      # Threshold to trigger a turn
-    exit_thresh = 0.15       # Threshold to return to straight (hysteresis)
-    min_interval = 0.35      # Minimum cooldown (in seconds) between printed changes
+    alpha = 0.3              # Smoothing factor (smaller = slower and smoother
+    min_interval = 0.74      # Minimum cooldown (in seconds) between printed changes
 
     print("Copilot started (top-left window). Press Ctrl+C to quit.")
 
@@ -119,14 +117,9 @@ def run_copilot(model, config, args, device):
                 smooth_pred = alpha * raw_pred + (1.0 - alpha) * smooth_pred
 
                 # 2. Decision with hysteresis (prevents rapid flickering around a single threshold)
-                if smooth_pred < -enter_thresh:
-                    direction = "left"
-                elif smooth_pred > enter_thresh:
-                    direction = "right"
-                elif abs(smooth_pred) < exit_thresh:
-                    direction = "straight"
-                else:
-                    direction = last_direction
+                LABELS = {0: "left", 1: "straight", 2: "right"}
+                cls_id = int(to_classes(np.array([smooth_pred]), args.threshold)[0])
+                direction = LABELS[cls_id]
 
                 # 3. Print only when direction changes AND cooldown has elapsed
                 now = time.time()
@@ -185,14 +178,9 @@ def run_irl(model, config, args, device):
             smooth_pred = alpha * raw_pred + (1.0 - alpha) * smooth_pred
 
             # 2. Decision with hysteresis (prevents rapid flickering around a single threshold)
-            if smooth_pred < -enter_thresh:
-                direction = "left"
-            elif smooth_pred > enter_thresh:
-                direction = "right"
-            elif abs(smooth_pred) < exit_thresh:
-                direction = "straight"
-            else:
-                direction = last_direction
+            LABELS = {0: "left", 1: "straight", 2: "right"}
+            cls_id = int(to_classes(np.array([smooth_pred]), args.threshold)[0])
+            direction = LABELS[cls_id]
 
             # 3. Print only when direction changes AND cooldown has elapsed
             now = time.time()
