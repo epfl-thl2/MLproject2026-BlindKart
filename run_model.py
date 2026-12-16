@@ -25,6 +25,10 @@ import numpy as np
 import torch
 from PIL import Image
 
+import queue
+import threading
+import pyttsx3
+
 
 def parse_args():
     p = argparse.ArgumentParser(description="Run one trained model.")
@@ -43,6 +47,39 @@ def parse_args():
     p.add_argument("--threshold", type=float, default=0.2)  # threshold for classified values
     p.add_argument("--cam", type=int, default=0, help="Camera index (0 = default, 1 = external/phone)")
     return p.parse_args()
+
+
+class VoiceSpeaker:
+    def __init__(self, rate: int = 180):
+        self._queue: queue.Queue[str | None] = queue.Queue()
+        self._rate = rate
+        self._thread = threading.Thread(target=self._worker, daemon=True)
+        self._thread.start()
+
+    def _worker(self):
+        engine = pyttsx3.init()
+        engine.setProperty("rate", self._rate)
+        while True:
+            phrase = self._queue.get()
+            if phrase is None:
+                break
+            try:
+                engine.say(phrase)
+                engine.runAndWait()
+            except Exception:
+                time.sleep(0.05)
+
+    def say(self, phrase: str):
+        # Keep only the latest queued phrase so callouts stay current
+        while not self._queue.empty():
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
+        self._queue.put(phrase)
+
+    def close(self):
+        self._queue.put(None)
 
 
 def preprocess_frame(frame_bgr, size=(128, 128)):
@@ -76,6 +113,9 @@ def run_test(model, config, args, device):
 
 
 def run_copilot(model, config, args, device):
+
+    speaker = VoiceSpeaker(rate=180)
+
     img_w = config.get("img_w", 128) if isinstance(config, dict) else 128
     img_h = config.get("img_h", 128) if isinstance(config, dict) else 128
     target_size = (
@@ -131,7 +171,8 @@ def run_copilot(model, config, args, device):
                 # 3. Print only when direction changes AND cooldown has elapsed
                 now = time.time()
                 if direction != last_direction and (now - last_print_time) >= min_interval:
-                    print(f"{direction:<8} ({smooth_pred:+.2f})")
+                    #print(f"{direction:<8} ({smooth_pred:+.2f})")
+                    speaker.say(direction)
                     last_direction = direction
                     last_print_time = now
 
