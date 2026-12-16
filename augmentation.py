@@ -174,12 +174,12 @@ class HideBorders(nn.Module):
 def get_train_transforms(mode=None, always=False):
     """
     Build the augmentation pipeline from 5 flags (1 = use the filter):
-    - none :     [0,0,0,0,0]   -> returns None (no augmentation)
-    - gaussian:  [1,0,0,0,0]
-    - glare:     [0,1,0,0,0]
-    - distortion:[0,0,1,0,0]
-    - color:     [0,0,0,1,0]
-    - motion:    [0,0,0,0,1]
+    - none :     [0,0,0,0,0,0,0]   -> returns None (no augmentation)
+    - gaussian:  [1,0,0,0,0,0,0]
+    - glare:     [0,1,0,0,0,0,0]
+    - distortion:[0,0,1,0,0,0,0]
+    - color:     [0,0,0,1,0,0,0]
+    - motion:    [0,0,0,0,1,0,0]
     - car:       [0,0,0,0,0,1,0]   (hide the player's kart)
     - border:    [0,0,0,0,0,0,1]   (hide the edges of the image)
     Flags can be combined, e.g. [1,1,1,1,1,1,1] = all filters.

@@ -1,0 +1,102 @@
+{
+  "name": "mobilenet_bs32_do0.2_lr0.0003_da0000110_s0",
+  "config": {
+    "arch": "mobilenet",
+    "seq_len": 8,
+    "batch_size": 32,
+    "dropout": 0.2,
+    "lr": 0.0003,
+    "max_epochs": 50,
+    "patience": 8,
+    "min_delta": 0.0001,
+    "val_frac": 0.1,
+    "threshold": 0.2,
+    "loss": "euclidean",
+    "seed": 0,
+    "da": [
+      0,
+      0,
+      0,
+      0,
+      1,
+      1,
+      0
+    ],
+    "num_workers": 2,
+    "smooth_window": 1,
+    "class_distribution": [
+      0.22748948106591865,
+      0.5242169237961665,
+      0.2482935951379149
+    ],
+    "img_size_wh": [
+      128,
+      128
+    ],
+    "normalization": "uint8 / 255 -> [0, 1]",
+    "n_train": 21390,
+    "n_val": 2293
+  },
+  "best_epoch": 3,
+  "best_val_loss": 0.27337014736226695,
+  "epochs_run": 11,
+  "train_seconds": 349.6,
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 0.33014786174192556,
+      "val_loss": 0.31020379401792153
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.2576060489941669,
+      "val_loss": 0.3047360339203205
+    },
+    {
+      "epoch": 3,
+      "train_loss": 0.2387271354526156,
+      "val_loss": 0.27337014736226695
+    },
+    {
+      "epoch": 4,
+      "train_loss": 0.23096870279245257,
+      "val_loss": 0.2774636952626461
+    },
+    {
+      "epoch": 5,
+      "train_loss": 0.22124079469209967,
+      "val_loss": 0.2772692385662917
+    },
+    {
+      "epoch": 6,
+      "train_loss": 0.2122861132185946,
+      "val_loss": 0.2870243217843202
+    },
+    {
+      "epoch": 7,
+      "train_loss": 0.20618149656706627,
+      "val_loss": 0.30586227838305785
+    },
+    {
+      "epoch": 8,
+      "train_loss": 0.19865670775060287,
+      "val_loss": 0.2908251907593602
+    },
+    {
+      "epoch": 9,
+      "train_loss": 0.1928283446202383,
+      "val_loss": 0.2841449830140082
+    },
+    {
+      "epoch": 10,
+      "train_loss": 0.19007297878011245,
+      "val_loss": 0.2879179040781546
+    },
+    {
+      "epoch": 11,
+      "train_loss": 0.1833102376508958,
+      "val_loss": 0.28107349828658956
+    }
+  ],
+  "finished": true
+}
