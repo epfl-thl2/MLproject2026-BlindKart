@@ -1,2 +1,10 @@
-numpy
 torch
+torchvision
+numpy
+pillow
+opencv-python
+mss
+pandas
+matplotlib
+termcolor
+vgamepad
