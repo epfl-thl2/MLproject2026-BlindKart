@@ -44,7 +44,8 @@ We create our training set from gameplay footage and input registration with the
     .\TensorKart\record.py
 3) record the gameplay 
 
-VERY IMPORTANT: we don't provide the ROM due to legal reason
+# VERY IMPORTANT: we don't provide the ROM due to legal reason 
+If you want to get a ROM of MarioKart 64, you either buy a cardridge and extrat its ROM or download one on the internet. 
 
 Then with all the subfolders, use prepare.py:
 merge all training set in X.npy and y.npy
