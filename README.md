@@ -1,7 +1,7 @@
 # BLIND KART
 ----------
 
-This project is to developpe an autonomous copilote and an end-to-end autonomous driver to give access to gaming to blind people. We choose the video game Mario Kart 64. 
+This project is to developpe an autonomous copilote to give access to gaming to blind people. We choose the video game Mario Kart 64. 
 The main idea is to connect a camera pointing to a screen and use voice order to guide the blind person in the circuit. 
 It trains neural networks (`PilotNet`, `MobileNetV3-Small`, `MobileNetV3+GRU`) to predict continuous steering commands (`left, right, straight`) from raw gameplay frames of *Mario Kart 64* (Mupen64Plus), and supports offline evaluation, screen-capture copilot assistance, autonomous virtual controller driving, and real-world camera inference (`IRL` mode via webcam or phone).
 
@@ -38,7 +38,7 @@ To download: https://drive.google.com/drive/folders/1W_UUJlnnwffTVOvNsLskIMMJ3nX
 Training set generation
 -----------------------
 We create our training set from gameplay footage and input registration with the script record.py found on the git of TensorKart.
-1) launch the emulator : 
+1) launch the emulator (it is in the TensorKart folder): 
     .\mupen64plus-ui-console.exe --input mupen64plus-input-sdl.dll <ROM_NAME>
 2) launch the recorder: python 
     .\TensorKart\record.py
@@ -50,9 +50,11 @@ Then with all the subfolders, use prepare.py:
 merge all training set in X.npy and y.npy
 
 Default: all subfolders in ./samples, steering only (--y-mask 1 0 0 0 0), resized to 128x128
+
     python prepare.py --size 128x128
 
 Or specify custom sample folders
+
     python prepare.py samples/luigi_raceway samples/mario_raceway --size 128x128
 
 Test set generation
@@ -70,25 +72,32 @@ Training
 ---------
 1. training_model.py : 
 Train a model on the compiled dataset (pilotnet, mobilenet_v3_small, or mobilenet_gru) with validation early stopping and optional Sim-to-Real data augmentation:
-f.ex. :
+You can set for all models an architecture (--arch), batch size (--batch-size), dropout  (--dropout), learning rate (--lr), a maximum of epoch (--max-epochs), a patiente mode that doesn't stop after loss convergence (--patience), the partition between validation and test set (--val-frac), threshold for steering (--threshold), choice of the loss (--loss), which data augmentation to apply (--da),  seed (--seed), number of process preparing augmented batches (--num-workers), where to search the data (--data), where save the models (--models-dir), the name of the folder's model (--name)
 Train PilotNet with default hyperparameters
+
+    python train_model.py
+
     python train_model.py --arch pilotnet --batch-size 64 --dropout 0.1 --lr 1e-3
 
 Train with Sim-to-Real data augmentation (gaussian, glare, distortion, color, motion, car, border)
+
     python train_model.py --arch pilotnet --da 1 1 1 1 1 0 0
 
-Train spatio-temporal MobileNetV3-Small + GRU
+Train spatio-temporal MobileNetV3-Small + GRU. For this models, you can change with --seq-len the length of the sequence. 
+
     python train_model.py --arch mobilenet_gru --seq-len 8 --lr 3e-4
-
-
 
 
 2. grid_search.py:
 Take similar argument as training_model.py. 
 Start a Grid search on batch size and drop-out if no argument.
 
+    python grid_search.py   
 
-Test
+    python grid_search.py --batch-sizes 64 --dropouts 0.1 --seeds 0 1 --da 00000 10000 01000 00100 00010 00001 11111    
+
+
+Inference
 ---------
 
 1. run_model.py
@@ -109,8 +118,9 @@ Captures the emulator window fixed in the top-left corner of the screen (account
 Real-World Camera Mode (--mode irl):
 
 Find the Right Camera Index (for IRL Mode)
-If you don't have a camera, use app such as Camo Studio
+If you don't have a camera, use app such as Camo Studio that take your smarphone as a camera. 
 Too find the right index of camera: 
+
     python -c "import cv2; [print(f'Index {i}:', (r:=cv2.VideoCapture(i).read())[0], r[1].shape if r[0] else None) for i in range(3)]"
 
 
@@ -124,6 +134,6 @@ Position the Mupen64Plus window in the top-left corner of the screen and let the
 
      play.py --model models/<run_name>/model.pt
 
-Maybe, because of some incompabilities of the gamepad, you need to first save at the start of a race, stop the Mupen64Plus, launch play.py, relaunch Mupen64Plus, load your save and press Enter in the terminal. 
-
+Maybe, because of some incompabilities of the virutal gamepad, you need to navigate in the game's menu and start a race. When you are at the starting line, save your game (CTRL + ALT + F5 or F5), close the Emulator, launch play.py (don't touch the terminal for now), relaunch the Emulator, load your save (CTRL + ALT + F7 or F7) and press [ENTER] in the terminal of play.py . 
+We strongly encourage you to use a gamepad when using our project.
 

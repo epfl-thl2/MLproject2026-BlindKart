@@ -53,6 +53,18 @@ def parse_args():
 
 
 class VoiceSpeaker:
+    """Asynchronous text-to-speech (TTS) announcer for real-time steering callouts.
+
+    Runs a background daemon thread using ``pyttsx3`` so audio synthesis never
+    blocks the main screen-capture or camera inference loop. Only the most
+    recent pending phrase is retained in the queue to prevent stale callout lag.
+
+    Attributes:
+        _queue (queue.Queue[str | None]): Single-item latest-wins message queue;
+            ``None`` signals the worker thread to terminate.
+        _rate (int): Speech synthesis speed in words per minute.
+        _thread (threading.Thread): Background daemon thread executing ``_worker``.
+    """
     def __init__(self, rate: int = 180):
         self._queue: queue.Queue[str | None] = queue.Queue()
         self._rate = rate
@@ -60,7 +72,12 @@ class VoiceSpeaker:
         self._thread.start()
 
     def _worker(self):
-        
+        """Continuously consume phrases from ``_queue`` and speak them aloud.
+
+        Re-initializes the ``pyttsx3`` engine per utterance to avoid Windows COM
+        event-loop lockups across repeated calls. Exits cleanly when ``None`` is
+        received.
+        """
         while True:
             phrase = self._queue.get()
             if phrase is None:
@@ -80,6 +97,12 @@ class VoiceSpeaker:
                     del engine 
 
     def say(self, phrase: str):
+        """Queue a new direction callout, discarding any older unspoken phrases.
+
+        Args:
+            phrase (str): Text to speak aloud (e.g., ``"left"``, ``"straight"``,
+                or ``"right"``).
+        """
         # Keep only the latest queued phrase so callouts stay current
         while not self._queue.empty():
             try:
@@ -101,6 +124,16 @@ def preprocess_frame(frame_bgr, size=(128, 128)):
 
 
 def run_test(model, config, args, device):
+    """
+    methode use to test the model using the test_set (y_test.npy and X_test.npy)
+    Args:
+        model (torch.nn.Module): Loaded steering model in ``eval()`` mode.
+        config (dict): Checkpoint configuration dictionary (used to check
+            ``seq_len`` for GRU models).
+        args (argparse.Namespace): Parsed CLI arguments providing ``data_dir``,
+            ``threshold``, and ``model``.
+        device (torch.device): Target compute device (``cuda``, ``mps``, or ``cpu``).
+    """
     test = load_test_data(args.data_dir)
     if test is None:
         raise SystemExit(f"{args.data_dir}/X_test.npy not found: run prepare_test.py first.")
@@ -124,7 +157,17 @@ def run_test(model, config, args, device):
 
 
 def run_copilot(model, config, args, device):
-
+    """
+    method that launch the copilot. It takes directly the upper left part of the screen 
+    to do the prediction (your emulator windows must be at this place). 
+    Prediction is told and written. 
+    Args:
+        model (torch.nn.Module): Loaded steering model in ``eval()`` mode.
+        config (dict): Checkpoint configuration dictionary used to retrieve the
+            expected input resolution (``image_size_wh`` or ``img_w``/``img_h``).
+        args (argparse.Namespace): Parsed CLI arguments providing ``threshold``.
+        device (torch.device): Target compute device (``cuda``, ``mps``, or ``cpu``).
+    """
     speaker = VoiceSpeaker(rate=180)
 
     img_w = config.get("img_w", 128) if isinstance(config, dict) else 128
@@ -175,7 +218,18 @@ def run_copilot(model, config, args, device):
 
 
 def run_irl(model, config, args, device):
-
+    """
+    method that launch the copilot using a camera.
+    The model predict on the image from the camera. 
+        Prediction is told and written.
+    Args:
+        model (torch.nn.Module): Loaded steering model in ``eval()`` mode.
+        config (dict): Checkpoint configuration dictionary used to retrieve the
+            expected input resolution (``image_size_wh`` or ``img_w``/``img_h``).
+        args (argparse.Namespace): Parsed CLI arguments providing ``cam`` and
+            ``threshold``.
+        device (torch.device): Target compute device (``cuda``, ``mps``, or ``cpu``).
+    """
     speaker = VoiceSpeaker(rate=180)
 
     cap = cv2.VideoCapture(args.cam)
