@@ -29,6 +29,9 @@ import queue
 import threading
 import pyttsx3
 
+LABELS = {0: "left", 1: "straight", 2: "right"}
+MIN_INTERVAL = 0.5      # Minimum cooldown (in seconds) between printed changes
+
 
 def parse_args():
     p = argparse.ArgumentParser(description="Run one trained model.")
@@ -117,6 +120,7 @@ def run_test(model, config, args, device):
     out_path = Path(f"metrics_{Path(args.model).parent.name or 'single_run'}.json")
     out_path.write_text(json.dumps(metrics, indent=2), encoding="utf-8")
     print(f"Saved metrics to {out_path}")
+    
 
 
 def run_copilot(model, config, args, device):
@@ -138,15 +142,7 @@ def run_copilot(model, config, args, device):
     last_direction = "straight"
     last_print_time = 0.0
 
-    # Stabilization parameters
-    # The idea is to take into account several image predictions. Alpha is the weight of the reaction.
-    # Alpha = 0: no trust in the raw image. Alpha = 1: decision is based uniquely on the raw image.
-    # smooth_t = alpha * raw_t + (1 - alpha) * smooth_{t-1}
-    smooth_pred = 0.0
-    alpha = 0.3              # Smoothing factor (smaller = slower and smoother
-    min_interval = 0.74      # Minimum cooldown (in seconds) between printed changes
-
-    print("Copilot started (top-left window). Press Ctrl+C to quit.")
+    print("Copilot started (put your emulator at top-left window). Press Ctrl+C to quit.")
 
     with mss.mss() as sct:
         try:
@@ -157,31 +153,31 @@ def run_copilot(model, config, args, device):
                 arr = np.asarray(img, dtype=np.uint8)
                 vec_tensor = torch.from_numpy(arr).unsqueeze(0).permute(0, 3, 1, 2)
 
+
                 preds = predict_any(model, config, vec_tensor, set_ids, device)
-                raw_pred = float(np.asarray(preds).reshape(-1)[0])
-
-                # 1. Temporal smoothing of the raw steering prediction
-                smooth_pred = alpha * raw_pred + (1.0 - alpha) * smooth_pred
-                #smooth_pred = raw_pred
-                # 2. Decision with hysteresis (prevents rapid flickering around a single threshold)
-                LABELS = {0: "left", 1: "straight", 2: "right"}
-                cls_id = int(to_classes(np.array([smooth_pred]), args.threshold)[0])
+                pred = float(np.asarray(preds).reshape(-1)[0])
+                cls_id = int(to_classes(np.array([pred]), args.threshold)[0])
                 direction = LABELS[cls_id]
-
-                # 3. Print only when direction changes AND cooldown has elapsed
+            
+                #Print only when direction changes AND cooldown has elapsed
                 now = time.time()
-                if direction != last_direction and (now - last_print_time) >= min_interval:
+                if direction != last_direction and (now - last_print_time) >= MIN_INTERVAL:
                     #print(f"{direction:<8} ({smooth_pred:+.2f})")
                     speaker.say(direction)
                     last_direction = direction
                     last_print_time = now
-
+            
                 time.sleep(0.05)  # ~20 FPS background loop
+
+
         except KeyboardInterrupt:
             pass
 
 
 def run_irl(model, config, args, device):
+
+    speaker = VoiceSpeaker(rate=180)
+
     cap = cv2.VideoCapture(args.cam)
     if not cap.isOpened():
         raise SystemExit(f"Could not open camera index {args.cam}")
@@ -199,12 +195,8 @@ def run_irl(model, config, args, device):
     last_direction = "straight"
     last_print_time = 0.0
 
-    # Stabilization parameters for noisy live camera feed
-    smooth_pred = 0.0
-    alpha = 0.3              # Smoothing factor (smaller = slower and smoother)
-    enter_thresh = 0.25      # Threshold to trigger a turn
-    exit_thresh = 0.15       # Threshold to return to straight (hysteresis)
-    min_interval = 0.35      # Minimum cooldown (in seconds) between printed changes
+   
+    
 
     print("Camera started. Press [Q] in preview window or Ctrl+C to quit.")
 
@@ -213,30 +205,25 @@ def run_irl(model, config, args, device):
             ret, frame = cap.read()
             if not ret:
                 continue
-
             cv2.imshow("Camera test: should see the screen", frame)
             if cv2.waitKey(1) & 0xFF == ord("q"):
                 break
-
             vec_tensor = preprocess_frame(frame, size=target_size)
+
+
             preds = predict_any(model, config, vec_tensor, set_ids, device)
-            raw_pred = float(np.asarray(preds).reshape(-1)[0])
-
-            # 1. Temporal smoothing of the raw steering prediction
-            smooth_pred = alpha * raw_pred + (1.0 - alpha) * smooth_pred
-
-            # 2. Decision with hysteresis (prevents rapid flickering around a single threshold)
+            pred = float(np.asarray(preds).reshape(-1)[0])
             LABELS = {0: "left", 1: "straight", 2: "right"}
-            cls_id = int(to_classes(np.array([smooth_pred]), args.threshold)[0])
+            cls_id = int(to_classes(np.array([pred]), args.threshold)[0])
             direction = LABELS[cls_id]
-
-            # 3. Print only when direction changes AND cooldown has elapsed
+            # Print only when direction changes AND cooldown has elapsed
             now = time.time()
-            if direction != last_direction and (now - last_print_time) >= min_interval:
-                print(f"{direction:<8} ({smooth_pred:+.2f})")
+            if direction != last_direction and (now - last_print_time) >= MIN_INTERVAL:
+                #print(f"{direction:<8} ({smooth_pred:+.2f})")
+                speaker.say(direction)
                 last_direction = direction
                 last_print_time = now
-
+            time.sleep(0.05) 
     except KeyboardInterrupt:
         pass
     finally:
