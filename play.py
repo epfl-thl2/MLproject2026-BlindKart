@@ -46,21 +46,55 @@ class FrameHistory(object):
     now, now - interval, now - 2*interval, ..., the stored frame closest to it.
     At the start (not enough history), the oldest frame is repeated: the same
     rule as in training (see common.sequence_windows).
+
+
+    Attributes:
+        seq_len (int): Number of frames required in each temporal window.
+        interval (float): Target time spacing (in seconds) between consecutive
+            frames in the reconstructed window.
+        items (deque[tuple[float, torch.Tensor]]): Sliding queue storing
+            ``(timestamp, feature_tensor)`` pairs in chronological order.
     """
 
     def __init__(self, seq_len, interval):
+        """Initialize an empty temporal feature buffer.
+
+        Args:
+            seq_len (int): Number of consecutive steps expected by the GRU.
+            interval (float): Time spacing (in seconds) between frames during
+                training data collection (e.g., ``0.25`` s).
+        """
         self.seq_len = seq_len
         self.interval = interval
         self.items = deque()          # (time, feature tensor)
 
     def add(self, t, feature):
+        """Append a newly encoded frame feature and evict expired entries.
+
+        Keeps slightly more than ``(seq_len - 1) * interval`` seconds of history
+        (plus a 1.0-second safety margin) and discards older entries.
+
+        Args:
+            t (float): Capture timestamp in seconds (e.g., from ``time.time()``).
+            feature (torch.Tensor): 1D feature embedding tensor of shape ``(F,)``
+                extracted by the CNN backbone.
+        """
         self.items.append((t, feature))
         horizon = (self.seq_len - 1) * self.interval + 1.0      # keep a little more than needed
         while t - self.items[0][0] > horizon:
             self.items.popleft()
 
-    def window(self, now):
-        """(T, F) tensor: the features of the frames closest to now - k * interval, oldest first."""
+    def window(self, now):  
+        """
+        (T, F) tensor: the features of the frames closest to now - k * interval, oldest first.
+        Args:
+            now (float): Current reference timestamp in seconds.
+
+        Returns:
+            torch.Tensor: Stacked feature sequence of shape ``(seq_len, F)``
+                ordered from oldest to newest.
+        
+        """
         times = np.array([t for t, _ in self.items])
         picks = []
         for k in range(self.seq_len - 1, -1, -1):
@@ -70,9 +104,26 @@ class FrameHistory(object):
 
 
 class XboxController(object):
+    """Background listener for a physical Xbox gamepad used for manual override.
+
+    Spawns a daemon thread that continuously polls hardware gamepad events via
+    ``inputs.get_gamepad()`` so the main control loop is never blocked by I/O.
+
+    Attributes:
+        MAX_JOY_VAL (float): Normalization constant (``32768.0``) for 16-bit
+            signed analog stick axes.
+        LeftJoystickY (float): Vertical left-stick axis normalized to ``[-1.0, 1.0]``.
+        LeftJoystickX (float): Horizontal left-stick axis normalized to ``[-1.0, 1.0]``.
+        A (int): State of the South / A button (``0`` or ``1``).
+        B (int): State of the East / B button (``0`` or ``1``).
+        LeftBumper (int): State of the Left Bumper / LB button (``0`` or ``1``);
+            when ``1``, manual override is active.
+        RightBumper (int): State of the Right Bumper / RB button (``0`` or ``1``).
+    """
     MAX_JOY_VAL = 32768.0
 
     def __init__(self):
+        """Initialize controller states to neutral and start the polling thread."""
         self.LeftJoystickY = 0.0
         self.LeftJoystickX = 0.0
         self.A = 0
@@ -84,6 +135,12 @@ class XboxController(object):
         self._monitor_thread.start()
 
     def read(self):
+        """Return the current physical controller state in TensorKart action format.
+
+        Returns:
+            list[float | int]: 5-element action vector
+                ``[LeftJoystickX, LeftJoystickY, A, B, RightBumper]``.
+        """
         return [
             self.LeftJoystickX,
             self.LeftJoystickY,
@@ -93,6 +150,11 @@ class XboxController(object):
         ]
 
     def _monitor_controller(self):
+        """Continuously poll hardware gamepad events in a background daemon thread.
+
+        Silently catches device disconnection or read errors and retries every
+        0.5 seconds.
+        """
         while True:
             try:
                 events = get_gamepad()
@@ -128,6 +190,24 @@ def parse_args():
 
 
 class WindowsActor(object):
+    """Real-time driving agent bridging screen capture, PyTorch inference, and vgamepad.
+
+    Captures the Mupen64Plus window via ``mss``, runs single-frame or sequence
+    model inference, and injects resulting controls into a virtual Xbox 360
+    gamepad (ViGEmBus), while supporting instant manual takeover via Left Bumper.
+
+    Attributes:
+        device (torch.device): Compute device used for model inference (GPU/MPS/CPU).
+        model (torch.nn.Module): Loaded steering network in evaluation mode.
+        config (dict): Model configuration metadata loaded from the checkpoint.
+        is_seq (bool): ``True`` if ``model`` is a sequence architecture (e.g., GRU).
+        history (FrameHistory): Temporal feature buffer (initialized only when
+            ``is_seq`` is ``True``).
+        sct (mss.mss): Fast screen-capture context.
+        monitor (dict[str, int]): Screen bounding box ``{"top", "left", "width", "height"}``.
+        gamepad (vg.VX360Gamepad): Virtual Xbox 360 controller outputting to the emulator.
+        real_controller (XboxController): Background listener for physical override.
+    """
     def __init__(self, args):
         self.device = get_device()
         self.model, self.config = load_model(args.model, self.device)
@@ -152,11 +232,28 @@ class WindowsActor(object):
         self.real_controller = XboxController()
 
     def grab_screen(self):
+
+        """Capture the configured emulator region from the screen.
+
+                Returns:
+                    np.ndarray: RGB screenshot array of shape ``(height, width, 3)``
+                with dtype ``uint8``.
+        """
+
+        
         sct_img = self.sct.grab(self.monitor)
         img = Image.frombytes("RGB", sct_img.size, sct_img.bgra, "raw", "BGRX")
         return np.array(img)
 
     def send_to_gamepad(self, joystick):
+        """Send stick axes and button states to the virtual Xbox 360 controller.
+
+        Args:
+            joystick (list[float | int]): 5-element control vector
+                ``[joy_x, joy_y, btn_a, btn_b, btn_rb]`` where ``joy_x`` and
+                ``joy_y`` are clipped to ``[-1.0, 1.0]`` and buttons are
+                rounded to ``0`` (released) or ``1`` (pressed).
+        """
         joy_x = float(np.clip(joystick[0], -1.0, 1.0))
         joy_y = float(np.clip(joystick[1], -1.0, 1.0))
 
@@ -181,6 +278,18 @@ class WindowsActor(object):
 
     @torch.no_grad()
     def step(self):
+        """Execute one full perception-inference-actuation tick.
+
+        Checks whether manual override (Left Bumper) is held:
+        - If ``is_seq`` is ``True``, captures and encodes the current frame even
+          during manual driving so the GRU feature buffer remains warm for a
+          seamless handover.
+        - In AI mode, predicts steering (and optional button outputs); for
+          steering-only models (1 output), automatically holds ``A = 1.0``
+          (accelerate) with ``Y = 0.0``, ``B = 0.0``, and ``RB = 0.0``.
+        - In manual mode, forwards the physical controller inputs (with Y-axis
+          inverted) to the virtual gamepad.
+        """
         manual_override = self.real_controller.LeftBumper == 1
         now = time.time()
 
