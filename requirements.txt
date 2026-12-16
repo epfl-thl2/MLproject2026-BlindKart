@@ -8,3 +8,6 @@ pandas
 matplotlib
 termcolor
 vgamepad
+queue
+threading
+pyttsx3
