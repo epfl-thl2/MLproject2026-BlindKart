@@ -1,0 +1,97 @@
+{
+  "name": "mobilenet_bs32_do0.2_lr0.0003_da0000001_s0",
+  "config": {
+    "arch": "mobilenet",
+    "seq_len": 8,
+    "batch_size": 32,
+    "dropout": 0.2,
+    "lr": 0.0003,
+    "max_epochs": 50,
+    "patience": 8,
+    "min_delta": 0.0001,
+    "val_frac": 0.1,
+    "threshold": 0.2,
+    "loss": "euclidean",
+    "seed": 0,
+    "da": [
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1
+    ],
+    "num_workers": 2,
+    "smooth_window": 1,
+    "class_distribution": [
+      0.22748948106591865,
+      0.5242169237961665,
+      0.2482935951379149
+    ],
+    "img_size_wh": [
+      128,
+      128
+    ],
+    "normalization": "uint8 / 255 -> [0, 1]",
+    "n_train": 21390,
+    "n_val": 2293
+  },
+  "best_epoch": 2,
+  "best_val_loss": 0.2721095715762744,
+  "epochs_run": 10,
+  "train_seconds": 241.4,
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 0.3114624598528972,
+      "val_loss": 0.29119851181874146
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.24135192773954062,
+      "val_loss": 0.2721095715762744
+    },
+    {
+      "epoch": 3,
+      "train_loss": 0.22525244113745785,
+      "val_loss": 0.28956483767846763
+    },
+    {
+      "epoch": 4,
+      "train_loss": 0.20974683599418545,
+      "val_loss": 0.2856759059470759
+    },
+    {
+      "epoch": 5,
+      "train_loss": 0.2029079854878492,
+      "val_loss": 0.29834520593253067
+    },
+    {
+      "epoch": 6,
+      "train_loss": 0.18730219644522655,
+      "val_loss": 0.2792104560633284
+    },
+    {
+      "epoch": 7,
+      "train_loss": 0.17815711428178366,
+      "val_loss": 0.28518807741163915
+    },
+    {
+      "epoch": 8,
+      "train_loss": 0.17696272275572125,
+      "val_loss": 0.30656895554850727
+    },
+    {
+      "epoch": 9,
+      "train_loss": 0.17126723735368157,
+      "val_loss": 0.2973178706598552
+    },
+    {
+      "epoch": 10,
+      "train_loss": 0.16098225205063876,
+      "val_loss": 0.2945047595773365
+    }
+  ],
+  "finished": true
+}

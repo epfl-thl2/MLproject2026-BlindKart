@@ -1,0 +1,8 @@
+name,arch,batch_size,dropout,lr,da,seq_len,seed,best_epoch,epochs_run,best_val_loss,train_seconds
+mobilenet_bs32_do0.2_lr0.0003_da0010000_s0,mobilenet,32,0.2,0.0003,0010000,,0,8,16,0.2659,673.0
+mobilenet_bs32_do0.2_lr0.0003_da0000100_s0,mobilenet,32,0.2,0.0003,0000100,,0,6,14,0.27132,423.0
+mobilenet_bs32_do0.2_lr0.0003_da0000001_s0,mobilenet,32,0.2,0.0003,0000001,,0,2,10,0.27211,241.4
+mobilenet_bs32_do0.2_lr0.0003_da0100000_s0,mobilenet,32,0.2,0.0003,0100000,,0,8,16,0.27416,431.8
+mobilenet_bs32_do0.2_lr0.0003_da1000000_s0,mobilenet,32,0.2,0.0003,1000000,,0,4,12,0.28162,321.0
+mobilenet_bs32_do0.2_lr0.0003_da0000010_s0,mobilenet,32,0.2,0.0003,0000010,,0,6,14,0.28215,336.6
+mobilenet_bs32_do0.2_lr0.0003_da0001000_s0,mobilenet,32,0.2,0.0003,0001000,,0,7,15,0.28611,784.4
