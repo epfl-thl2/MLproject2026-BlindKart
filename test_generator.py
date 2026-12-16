@@ -19,7 +19,7 @@ cap = cv2.VideoCapture(VIDEO_PATH)
 frame_count = 0
 saved_count = 0
 
-print("Commandes : [A] Gauche (-1) | [W] Tout droit (0) | [D] Droite (1) | [Espace] Ignorer | [Q] Quitter")
+print("Commandes : [A] LEFT (-1) | [W] STRAIGHT (0) | [D] RIGHT (1) | [SPACE] Ignorer | [Q] leave")
 
 with open(CSV_PATH, mode='w', newline='') as f:
     writer = csv.writer(f)
@@ -35,7 +35,7 @@ with open(CSV_PATH, mode='w', newline='') as f:
             continue
 
         # show image for labeling
-        cv2.imshow("Annotation Test Set (A/W/D ou Espace)", frame)
+        cv2.imshow("Annotation Test Set (A/W/D or SPACE)", frame)
         key = cv2.waitKey(0) & 0xFF 
 
         steer = None
@@ -62,8 +62,8 @@ with open(CSV_PATH, mode='w', newline='') as f:
             # write in the CSV
             writer.writerow([img_name, steer])
             saved_count += 1
-            print(f"Sauvegardé : {img_name} -> Steer: {steer}")
+            print(f"Save as  {img_name} with Steer {steer}")
 
 cap.release()
 cv2.destroyAllWindows()
-print(f"Terminé ! {saved_count} images prêtes pour le test.")
+print(f"Finished {saved_count} images")
