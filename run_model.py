@@ -57,17 +57,24 @@ class VoiceSpeaker:
         self._thread.start()
 
     def _worker(self):
-        engine = pyttsx3.init()
-        engine.setProperty("rate", self._rate)
+        
         while True:
             phrase = self._queue.get()
             if phrase is None:
                 break
+            engine = None
             try:
+                print(phrase)
+                engine = pyttsx3.init()
+                engine.setProperty("rate", self._rate)
                 engine.say(phrase)
                 engine.runAndWait()
+                engine.stop()
             except Exception:
                 time.sleep(0.05)
+            finally:
+                if engine is not None:
+                    del engine 
 
     def say(self, phrase: str):
         # Keep only the latest queued phrase so callouts stay current
@@ -156,8 +163,8 @@ def run_copilot(model, config, args, device):
                 raw_pred = float(np.asarray(preds).reshape(-1)[0])
 
                 # 1. Temporal smoothing of the raw steering prediction
-                smooth_pred = alpha * raw_pred + (1.0 - alpha) * smooth_pred
-
+                #smooth_pred = alpha * raw_pred + (1.0 - alpha) * smooth_pred
+                smooth_pred = raw_pred
                 # 2. Decision with hysteresis (prevents rapid flickering around a single threshold)
                 if smooth_pred < -enter_thresh:
                     direction = "left"
