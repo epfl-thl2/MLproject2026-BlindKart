@@ -64,6 +64,18 @@ DEFAULTS = {
 
 GRU_ARCHS = SEQUENCE_ARCHS
 def run_name(cfg):
+    """Automatically generate a unique folder name from the run hyperparameters.
+
+    Args:
+        cfg (dict): Configuration dictionary containing at least the keys
+            ``batch_size``, ``dropout``, ``lr``, ``da``, and ``seed`` (as well as
+            ``arch`` and ``seq_len`` optionally).
+
+    Returns:
+        str: Formatted run identifier, for example:
+            ``"pilotnet_bs32_do0.2_lr0.001_da0000000_s0"`` or
+            ``"mobilenet_gru_seq8_bs32_do0.2_lr0.0003_da1111100_s0"``.
+    """
     arch = cfg.get("arch", DEFAULTS["arch"])
     da = "".join(str(v) for v in cfg["da"])
     seq_tag = f"_seq{cfg.get('seq_len', DEFAULTS['seq_len'])}" if arch.lower() in GRU_ARCHS else ""
@@ -74,6 +86,34 @@ def run_name(cfg):
 # **** this function is not used in the training however, and shouldnt be!
 @torch.no_grad()
 def mean_loss(model, x, y, idx, cfg, dist, device, batch_size=256):
+    """Evaluate the average validation loss of a single-frame model (without augmentation).
+
+    Note:
+        This function expects **unnormalized** images (``uint8`` in ``[0, 255]``)
+        and delegates ``[0, 1]`` normalization to ``to_model_input``. It must
+        never be called on already normalized tensors (such as those yielded by
+        ``AugmentedTensorDataset``).
+
+    Args:
+        model (torch.nn.Module): Single-frame prediction model (e.g., PilotNet,
+            MobileNetV3). Automatically switched to ``eval()`` mode.
+        x (torch.Tensor): Full tensor of raw images with shape ``(N, C, H, W)``
+            and dtype ``uint8``.
+        y (torch.Tensor): Full tensor of steering labels with shape ``(N, 1)``
+            and dtype ``float32``.
+        idx (torch.Tensor): 1D tensor of frame indices to evaluate (typically
+            ``val_idx_t``).
+        cfg (dict): Run configuration containing the keys ``"loss"``
+            (``"euclidean"`` or ``"L2"``) and ``"threshold"`` (straight-line cutoff).
+        dist (list[float]): Proportions of the 3 classes ``[left, straight, right]``
+            computed on the training split to weight the loss.
+        device (torch.device): Target compute device (``cuda``, ``mps``, or ``cpu``).
+        batch_size (int, optional): Batch size used during validation inference.
+            Defaults to ``256``.
+
+    Returns:
+        float: Class-weighted mean loss over all frames specified by ``idx``.
+    """
     model.eval()
     total = 0.0
     for i in range(0, len(idx), batch_size):
@@ -85,7 +125,39 @@ def mean_loss(model, x, y, idx, cfg, dist, device, batch_size=256):
 
 
 def train_one(cfg, x, y, train_idx, val_idx, device, out_dir):
-    """Train one model with config `cfg`. x: uint8 (N,C,H,W) tensor, y: float (N,1) tensor."""
+    """
+    Train one model with config `cfg`. x: uint8 (N,C,H,W) tensor, y: float (N,1) tensor.
+    Applies data augmentation exclusively on ``train_idx`` at each epoch,
+    evaluates on ``val_idx`` without augmentation, saves the best epoch weights
+    to ``out_dir/model.pt``, and writes the full training log to
+    ``out_dir/history.json``.
+
+    Args:
+        cfg (dict): Hyperparameter dictionary (``arch``, ``batch_size``,
+            ``dropout``, ``lr``, ``max_epochs``, ``patience``, ``min_delta``,
+            ``threshold``, ``loss``, ``seed``, ``da``, ``num_workers``).
+        x (torch.Tensor): Raw images with shape ``(N, C, H, W)`` as ``uint8``.
+        y (torch.Tensor): Target steering values with shape ``(N, 1)`` as ``float32``.
+        train_idx (np.ndarray): 1D array of frame indices reserved for training.
+        val_idx (np.ndarray): 1D array of frame indices reserved for validation.
+        device (torch.device): Target compute device for training (GPU/MPS/CPU).
+        out_dir (str | Path): Output directory where ``model.pt`` and
+            ``history.json`` will be saved.
+
+    Raises:
+        ValueError: If ``val_idx`` is empty (e.g., ``--val-frac`` is too small).
+
+    Returns:
+        dict: Training summary containing:
+            - ``"name"`` (str): Name of the output folder.
+            - ``"config"`` (dict): Full configuration enriched with dataset metadata.
+            - ``"best_epoch"`` (int): Epoch number that achieved the lowest validation loss.
+            - ``"best_val_loss"`` (float): Lowest validation loss reached.
+            - ``"epochs_run"`` (int): Total number of epochs executed before stopping.
+            - ``"train_seconds"`` (float): Total training duration in seconds.
+            - ``"history"`` (list[dict]): Per-epoch train and validation loss records.
+            - ``"finished"`` (bool): ``True`` once training completes cleanly.
+    """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     set_seed(cfg["seed"])
@@ -208,7 +280,26 @@ def parse_args():
 
 @torch.no_grad()
 def mean_loss_gru(model, x, y, windows, cfg, dist, device, batch_size=64):
-    """Validation loss of a GRU model. windows: (M, T) frame indices (sequence_windows)."""
+    """"
+    Validation loss of a GRU model. windows: (M, T) frame indices (sequence_windows).
+    Args:
+        model (torch.nn.Module): Sequential steering model (e.g.,
+            ``MobileNetV3GRUSteering``).
+        x (torch.Tensor): Raw images with shape ``(N, C, H, W)`` as ``uint8``.
+        y (torch.Tensor): Steering labels with shape ``(N, 1)`` as ``float32``.
+        windows (np.ndarray): 2D integer index array of shape ``(M, T)``, where
+            ``M`` is the number of sequences and ``T = seq_len``.
+        cfg (dict): Run configuration containing ``"loss"`` and ``"threshold"``.
+        dist (list[float]): Class proportions ``[left, straight, right]`` from
+            the training split.
+        device (torch.device): Target compute device (GPU/MPS/CPU).
+        batch_size (int, optional): Number of sequences evaluated simultaneously.
+            Defaults to ``64`` (smaller than ``mean_loss`` because each sequence
+            contains ``T`` frames).
+
+    Returns:
+        float: Class-weighted mean loss across all ``M`` validation windows.
+    """
     model.eval()
     total = 0.0
     for i in range(0, len(windows), batch_size):
@@ -223,7 +314,27 @@ def mean_loss_gru(model, x, y, windows, cfg, dist, device, batch_size=64):
 
 
 def train_one_gru(cfg, x, y, train_idx, val_idx, track_ids, device, out_dir):
-    """Train one MobileNet+GRU model on contiguous frame sequences of length `seq_len`."""
+    """Train one MobileNet+GRU model on contiguous frame sequences of length `seq_len`.
+    Args:
+        cfg (dict): Hyperparameter dictionary including ``seq_len`` in addition
+            to the standard parameters used by ``train_one``.
+        x (torch.Tensor): Raw images with shape ``(N, C, H, W)`` as ``uint8``.
+        y (torch.Tensor): Steering labels with shape ``(N, 1)`` as ``float32``.
+        train_idx (np.ndarray): Sorted 1D array of training frame indices.
+        val_idx (np.ndarray): Sorted 1D array of validation frame indices.
+        track_ids (np.ndarray | None): Per-frame track identifiers of shape
+            ``(N,)`` used to prevent sequence windows from spanning across runs.
+        device (torch.device): Target compute device.
+        out_dir (str | Path): Output directory where ``model.pt`` and
+            ``history.json`` will be saved.
+
+    Raises:
+        ValueError: If ``val_idx`` is empty.
+
+    Returns:
+        dict: Training summary dictionary (same structure as ``train_one``,
+            with ``seq_len`` recorded inside ``config``).
+    """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     set_seed(cfg["seed"])
