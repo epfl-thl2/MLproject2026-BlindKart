@@ -31,7 +31,7 @@ to install/update the requirements (might take some time)
 pip install -r requirements.txt
 ```
 
-Dataset
+Dataset (download 'data' folder)
 ------------------
 To download: https://drive.google.com/drive/folders/1W_UUJlnnwffTVOvNsLskIMMJ3nXLslWj?usp=drive_link
 
